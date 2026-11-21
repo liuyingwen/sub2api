@@ -3,7 +3,10 @@ package config
 
 import (
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"math"
@@ -116,36 +119,54 @@ type Config struct {
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
 }
 
-// FrameworkAuthConfig 框架标识的全局参数（密钥配置在分组上）。
+// FrameworkAuthConfig 框架加密 Key（fk1.）的全局参数。
 //
-// 框架先用 API Key 调 POST /framework/v1/token 领取服务端派发的短期令牌，
-// 请求大模型时在 HeaderName 请求头中携带该令牌；有效令牌的请求不受分组「无框架标识每日限额」约束。
+// 运营方的框架用公钥把用户的真实 API Key 加密成 "fk1.<密文>" 交给 Agent 使用；
+// 服务端用这里配置的私钥解密还原出真实 Key。经 fk1. 解密成功的请求视为来自框架，
+// 不受分组「无框架标识每日限额」约束；直接使用真实 Key 的请求受该限额约束。
+// 未配置私钥时所有 fk1. Key 一律按无效 Key 拒绝。
 type FrameworkAuthConfig struct {
-	HeaderName      string `mapstructure:"header_name"`
-	TokenTTLSeconds int    `mapstructure:"token_ttl_seconds"`
+	// PrivateKey RSA 私钥 PEM 内容（PKCS#8 或 PKCS#1）；环境变量里可用字面量 \n 代替换行。
+	PrivateKey string `mapstructure:"private_key"`
+	// PrivateKeyFile RSA 私钥 PEM 文件路径；PrivateKey 为空时使用。
+	PrivateKeyFile string `mapstructure:"private_key_file"`
 }
 
-// EffectiveHeaderName returns the configured header name, falling back to the default.
-func (c FrameworkAuthConfig) EffectiveHeaderName() string {
-	if name := strings.TrimSpace(c.HeaderName); name != "" {
-		return name
+// LoadPrivateKey 解析配置的 RSA 私钥；未配置时返回 (nil, nil)。
+func (c FrameworkAuthConfig) LoadPrivateKey() (*rsa.PrivateKey, error) {
+	pemText := strings.TrimSpace(c.PrivateKey)
+	if pemText == "" {
+		path := strings.TrimSpace(c.PrivateKeyFile)
+		if path == "" {
+			return nil, nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read private_key_file: %w", err)
+		}
+		pemText = string(raw)
 	}
-	return "X-Sub2API-Framework-Token"
-}
-
-// EffectiveTokenTTL 返回派发令牌的有效期：默认 1 小时，限制在 [1 分钟, 24 小时]。
-func (c FrameworkAuthConfig) EffectiveTokenTTL() time.Duration {
-	if c.TokenTTLSeconds <= 0 {
-		return time.Hour
+	pemText = strings.ReplaceAll(pemText, `\n`, "\n")
+	block, _ := pem.Decode([]byte(pemText))
+	if block == nil {
+		return nil, fmt.Errorf("private key is not valid PEM")
 	}
-	d := time.Duration(c.TokenTTLSeconds) * time.Second
-	if d < time.Minute {
-		return time.Minute
+	var key *rsa.PrivateKey
+	if parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		rsaKey, ok := parsed.(*rsa.PrivateKey)
+		if !ok {
+			return nil, fmt.Errorf("private key must be an RSA key")
+		}
+		key = rsaKey
+	} else if rsaKey, err1 := x509.ParsePKCS1PrivateKey(block.Bytes); err1 == nil {
+		key = rsaKey
+	} else {
+		return nil, fmt.Errorf("parse RSA private key: %w", err)
 	}
-	if d > 24*time.Hour {
-		return 24 * time.Hour
+	if key.N.BitLen() < 2048 {
+		return nil, fmt.Errorf("RSA private key must be at least 2048 bits")
 	}
-	return d
+	return key, nil
 }
 
 // SimpleModeConfig controls startup behavior in simple mode.
@@ -2512,9 +2533,9 @@ func setDefaults() {
 	viper.SetDefault("subscription_cache.l1_ttl_seconds", 10)
 	viper.SetDefault("subscription_cache.jitter_percent", 10)
 
-	// Framework-tagged traffic: the per-group secret lives on the group; only the header name is global.
-	viper.SetDefault("framework_auth.header_name", "X-Sub2API-Framework-Token")
-	viper.SetDefault("framework_auth.token_ttl_seconds", 3600)
+	// Framework-encrypted API keys (fk1.): disabled until an RSA private key is configured.
+	viper.SetDefault("framework_auth.private_key", "")
+	viper.SetDefault("framework_auth.private_key_file", "")
 
 	// Dashboard cache
 	viper.SetDefault("dashboard_cache.enabled", true)
@@ -2851,6 +2872,9 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
+	if _, err := c.FrameworkAuth.LoadPrivateKey(); err != nil {
+		return fmt.Errorf("framework_auth: %w", err)
+	}
 	if c.Gateway.MinOutputTokens < 16 {
 		return fmt.Errorf("gateway.min_output_tokens must be at least 16")
 	}

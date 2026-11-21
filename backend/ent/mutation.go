@@ -22105,7 +22105,6 @@ type GroupMutation struct {
 	addweekly_limit_usd                     *float64
 	monthly_limit_usd                       *float64
 	addmonthly_limit_usd                    *float64
-	framework_tag_secret                    *string
 	untagged_daily_limit_usd                *float64
 	adduntagged_daily_limit_usd             *float64
 	default_validity_days                   *int
@@ -23168,42 +23167,6 @@ func (m *GroupMutation) ResetMonthlyLimitUsd() {
 	m.monthly_limit_usd = nil
 	m.addmonthly_limit_usd = nil
 	delete(m.clearedFields, group.FieldMonthlyLimitUsd)
-}
-
-// SetFrameworkTagSecret sets the "framework_tag_secret" field.
-func (m *GroupMutation) SetFrameworkTagSecret(s string) {
-	m.framework_tag_secret = &s
-}
-
-// FrameworkTagSecret returns the value of the "framework_tag_secret" field in the mutation.
-func (m *GroupMutation) FrameworkTagSecret() (r string, exists bool) {
-	v := m.framework_tag_secret
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldFrameworkTagSecret returns the old "framework_tag_secret" field's value of the Group entity.
-// If the Group object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *GroupMutation) OldFrameworkTagSecret(ctx context.Context) (v string, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldFrameworkTagSecret is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldFrameworkTagSecret requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldFrameworkTagSecret: %w", err)
-	}
-	return oldValue.FrameworkTagSecret, nil
-}
-
-// ResetFrameworkTagSecret resets all changes to the "framework_tag_secret" field.
-func (m *GroupMutation) ResetFrameworkTagSecret() {
-	m.framework_tag_secret = nil
 }
 
 // SetUntaggedDailyLimitUsd sets the "untagged_daily_limit_usd" field.
@@ -26141,7 +26104,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 71)
+	fields := make([]string, 0, 70)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -26198,9 +26161,6 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.monthly_limit_usd != nil {
 		fields = append(fields, group.FieldMonthlyLimitUsd)
-	}
-	if m.framework_tag_secret != nil {
-		fields = append(fields, group.FieldFrameworkTagSecret)
 	}
 	if m.untagged_daily_limit_usd != nil {
 		fields = append(fields, group.FieldUntaggedDailyLimitUsd)
@@ -26401,8 +26361,6 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.WeeklyLimitUsd()
 	case group.FieldMonthlyLimitUsd:
 		return m.MonthlyLimitUsd()
-	case group.FieldFrameworkTagSecret:
-		return m.FrameworkTagSecret()
 	case group.FieldUntaggedDailyLimitUsd:
 		return m.UntaggedDailyLimitUsd()
 	case group.FieldDefaultValidityDays:
@@ -26552,8 +26510,6 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldWeeklyLimitUsd(ctx)
 	case group.FieldMonthlyLimitUsd:
 		return m.OldMonthlyLimitUsd(ctx)
-	case group.FieldFrameworkTagSecret:
-		return m.OldFrameworkTagSecret(ctx)
 	case group.FieldUntaggedDailyLimitUsd:
 		return m.OldUntaggedDailyLimitUsd(ctx)
 	case group.FieldDefaultValidityDays:
@@ -26797,13 +26753,6 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetMonthlyLimitUsd(v)
-		return nil
-	case group.FieldFrameworkTagSecret:
-		v, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetFrameworkTagSecret(v)
 		return nil
 	case group.FieldUntaggedDailyLimitUsd:
 		v, ok := value.(float64)
@@ -27747,9 +27696,6 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldMonthlyLimitUsd:
 		m.ResetMonthlyLimitUsd()
-		return nil
-	case group.FieldFrameworkTagSecret:
-		m.ResetFrameworkTagSecret()
 		return nil
 	case group.FieldUntaggedDailyLimitUsd:
 		m.ResetUntaggedDailyLimitUsd()

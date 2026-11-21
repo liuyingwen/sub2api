@@ -63,7 +63,7 @@ const (
 	// 供 service 层执行用户级策略，不能使用客户端请求体中的 user 标识替代。
 	UserID Key = "ctx_user_id"
 
-	// FrameworkTagged 请求是否携带了合法的框架标识（由 API Key 认证中间件设置）。
+	// FrameworkTagged 请求是否经框架加密 Key（fk1.）认证（由 API Key 认证中间件设置）。
 	// 带标识的请求不受分组「无标识每日额度」限制，也不计入无标识用量。
 	FrameworkTagged Key = "ctx_framework_tagged"
 

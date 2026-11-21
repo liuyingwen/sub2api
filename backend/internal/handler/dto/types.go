@@ -175,8 +175,6 @@ type AdminGroup struct {
 	// ForceOpenAIFast 是管理端请求策略，用户侧分组 DTO 无需暴露。
 	ForceOpenAIFast      bool `json:"force_openai_fast"`
 	ForceOpenAIUltrafast bool `json:"force_openai_ultrafast"`
-	// FrameworkTagSecret 框架标识密钥，仅管理端可见，用户侧分组 DTO 不得暴露。
-	FrameworkTagSecret string `json:"framework_tag_secret"`
 	// FreeOpenAIFast 是管理端计费策略，用户侧分组 DTO 无需暴露。
 	FreeOpenAIFast bool `json:"free_openai_fast"`
 

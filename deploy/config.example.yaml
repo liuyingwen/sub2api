@@ -722,30 +722,35 @@ token_refresh:
   cycle_timeout_seconds: 240
 
 # =============================================================================
-# Framework Tag Configuration
-# 框架标识配置
+# Framework Key Configuration
+# 框架加密 Key 配置
 # =============================================================================
-# 1) The framework calls POST /framework/v1/token (Authorization: Bearer <API key>)
-#    and the server dispatches a short-lived token:
-#    {"token","expires_at","expires_in","header"}.
-# 2) When calling the model, it sends the token in header_name.
-# Tokens are AES-256-GCM encrypted with a key derived from the group's
-# framework_tag_secret (which never leaves the server), bound to the API key and
-# group, and expire after token_ttl_seconds. Valid tokens are exempt from the
-# group's untagged_daily_limit_usd; invalid or expired ones count as untagged
-# (response header X-Sub2API-Framework-Tag: ok / expired / invalid). The header is
-# always stripped before forwarding upstream.
-# 1) 框架用 API Key 调 POST /framework/v1/token，由服务端派发短期令牌；
-# 2) 请求大模型时在 header_name 请求头中携带该令牌。
-# 令牌用分组密钥派生的密钥做 AES-256-GCM 加密（分组密钥不出服务端），绑定 API Key 与分组，
-# token_ttl_seconds 后过期。有效令牌不受「无框架标识每日限额」约束；无效或过期按不带标识处理
-# （响应头 X-Sub2API-Framework-Tag 返回 ok / expired / invalid）。该请求头转发上游前会被删除。
-# Env: FRAMEWORK_AUTH_HEADER_NAME / FRAMEWORK_AUTH_TOKEN_TTL_SECONDS
+# Your framework encrypts the user's real API key with the RSA public key and hands
+# the agent "fk1.<ciphertext>" to use as the API key; the server decrypts it with the
+# private key below and authenticates the real key.
+#   fk1.<base64url-no-padding( RSA-OAEP(SHA-256, MGF1-SHA-256, empty label)(public key, real API key) )>
+# - fk1. key that decrypts: the request came through the framework and is exempt from
+#   the group's untagged_daily_limit_usd.
+# - real API key: subject to the group's untagged_daily_limit_usd.
+# - Groups without untagged_daily_limit_usd only accept the real key (fk1. => 403).
+# - fk1. key that fails to decrypt, or no private key configured: 401.
+# 框架用 RSA 公钥加密用户的真实 API Key，把 "fk1.<密文>" 交给 Agent 当作 API Key 使用；
+# 服务端用下面的私钥解密后按真实 Key 认证。
+# - fk1. 解密成功：视为经框架调用，不受分组「无框架标识每日限额」约束。
+# - 直接使用真实 Key：受分组「无框架标识每日限额」约束。
+# - 未配置该限额的分组只接受真实 Key（fk1. 返回 403）。
+# - fk1. 解密失败或未配置私钥：返回 401。
+# Generate a key pair / 生成密钥对:
+#   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out framework_private.pem
+#   openssl pkey -in framework_private.pem -pubout -out framework_public.pem
+# Env: FRAMEWORK_AUTH_PRIVATE_KEY (use literal \n for line breaks) / FRAMEWORK_AUTH_PRIVATE_KEY_FILE
 framework_auth:
-  header_name: "X-Sub2API-Framework-Token"
-  # Dispatched token lifetime in seconds (60-86400)
-  # 派发令牌有效期（秒，60-86400）
-  token_ttl_seconds: 3600
+  # RSA private key PEM content (PKCS#8 or PKCS#1, >= 2048 bits)
+  # RSA 私钥 PEM 内容（PKCS#8 或 PKCS#1，至少 2048 位）
+  private_key: ""
+  # Path to the PEM file, used when private_key is empty
+  # 私钥 PEM 文件路径，private_key 为空时使用
+  private_key_file: ""
 
 # =============================================================================
 # API Key Auth Cache Configuration

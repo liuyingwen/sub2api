@@ -37,6 +37,7 @@ func NewAPIKeyAuthMiddleware(apiKeyService *service.APIKeyService, subscriptionS
 // usage 允许过期/配额耗尽的 Key 查询自身用量，billing 用于读取当前 Key 的倍率配置，
 // 异步生图查询允许已耗尽额度的 Key 拉取自身任务结果。
 func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) gin.HandlerFunc {
+	frameworkPrivateKey := loadFrameworkPrivateKey(cfg)
 	return func(c *gin.Context) {
 		// ── 1. 提取 API Key ──────────────────────────────────────────
 		if rejectInvalidAuthAbuse(c, apiKeyService) {
@@ -76,7 +77,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		if apiKeyString == "" {
 			apiKeyString = c.GetHeader("x-api-key")
 		}
-		if len(apiKeyString) > service.MaxAPIKeyCredentialBytes {
+		if apiKeyCredentialTooLarge(apiKeyString) {
 			recordInvalidAuthFailure(c, apiKeyService)
 			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
 			AbortWithError(c, http.StatusUnauthorized, "INVALID_API_KEY", "Invalid API key")
@@ -97,6 +98,15 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				MarkIngressRejected(c, IngressRejectAPIKeyRequired)
 			}
 			AbortWithError(c, 401, "API_KEY_REQUIRED", "API key is required in Authorization header (Bearer scheme), x-api-key header, or x-goog-api-key header")
+			return
+		}
+
+		// 框架加密 Key（fk1.）：用私钥还原出真实 Key，后续流程与真实 Key 完全一致。
+		apiKeyString, viaFramework, frameworkKeyOK := resolveFrameworkKey(frameworkPrivateKey, apiKeyString)
+		if !frameworkKeyOK {
+			recordInvalidAuthFailure(c, apiKeyService)
+			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
+			AbortWithError(c, http.StatusUnauthorized, "INVALID_API_KEY", "Invalid API key")
 			return
 		}
 
@@ -173,14 +183,16 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		c.Request = c.Request.WithContext(ctx)
-		if !IsFrameworkRoute(c.Request.URL.Path) {
-			applyFrameworkTag(c, cfg, apiKey)
+		if !applyFrameworkKey(c, apiKey, viaFramework) {
+			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
+			AbortWithError(c, http.StatusForbidden, frameworkKeyNotAllowedCode, frameworkKeyNotAllowedMessage)
+			return
 		}
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || IsFrameworkRoute(c.Request.URL.Path)
+		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -306,9 +318,10 @@ func apiKeyHeadersTooLarge(c *gin.Context) bool {
 	if c == nil {
 		return false
 	}
-	return len(c.GetHeader("Authorization")) > maxAPIKeyAuthorizationHeaderBytes ||
-		len(c.GetHeader("x-api-key")) > service.MaxAPIKeyCredentialBytes ||
-		len(c.GetHeader("x-goog-api-key")) > service.MaxAPIKeyCredentialBytes
+	authorization := c.GetHeader("Authorization")
+	return len(authorization) > apiKeyCredentialLimit(authorization)+maxAPIKeyAuthorizationHeaderBytes-service.MaxAPIKeyCredentialBytes ||
+		apiKeyCredentialTooLarge(c.GetHeader("x-api-key")) ||
+		apiKeyCredentialTooLarge(c.GetHeader("x-goog-api-key"))
 }
 
 func hasAPIKeyCredentialInput(c *gin.Context) bool {

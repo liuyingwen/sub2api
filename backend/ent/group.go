@@ -58,8 +58,6 @@ type Group struct {
 	WeeklyLimitUsd *float64 `json:"weekly_limit_usd,omitempty"`
 	// MonthlyLimitUsd holds the value of the "monthly_limit_usd" field.
 	MonthlyLimitUsd *float64 `json:"monthly_limit_usd,omitempty"`
-	// FrameworkTagSecret holds the value of the "framework_tag_secret" field.
-	FrameworkTagSecret string `json:"-"`
 	// UntaggedDailyLimitUsd holds the value of the "untagged_daily_limit_usd" field.
 	UntaggedDailyLimitUsd *float64 `json:"untagged_daily_limit_usd,omitempty"`
 	// DefaultValidityDays holds the value of the "default_validity_days" field.
@@ -276,7 +274,7 @@ func (*Group) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullFloat64)
 		case group.FieldID, group.FieldDefaultValidityDays, group.FieldFallbackGroupID, group.FieldFallbackGroupIDOnInvalidRequest, group.FieldSortOrder, group.FieldRpmLimit:
 			values[i] = new(sql.NullInt64)
-		case group.FieldName, group.FieldDescription, group.FieldPeakStart, group.FieldPeakEnd, group.FieldStatus, group.FieldDuplicateOperationID, group.FieldPlatform, group.FieldSubscriptionType, group.FieldFrameworkTagSecret, group.FieldDefaultMappedModel, group.FieldMaxReasoningEffort, group.FieldMaxReasoningEffortOverLimit:
+		case group.FieldName, group.FieldDescription, group.FieldPeakStart, group.FieldPeakEnd, group.FieldStatus, group.FieldDuplicateOperationID, group.FieldPlatform, group.FieldSubscriptionType, group.FieldDefaultMappedModel, group.FieldMaxReasoningEffort, group.FieldMaxReasoningEffortOverLimit:
 			values[i] = new(sql.NullString)
 		case group.FieldCreatedAt, group.FieldUpdatedAt, group.FieldDeletedAt:
 			values[i] = new(sql.NullTime)
@@ -422,12 +420,6 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.MonthlyLimitUsd = new(float64)
 				*_m.MonthlyLimitUsd = value.Float64
-			}
-		case group.FieldFrameworkTagSecret:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field framework_tag_secret", values[i])
-			} else if value.Valid {
-				_m.FrameworkTagSecret = value.String
 			}
 		case group.FieldUntaggedDailyLimitUsd:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
@@ -909,8 +901,6 @@ func (_m *Group) String() string {
 		builder.WriteString("monthly_limit_usd=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
-	builder.WriteString(", ")
-	builder.WriteString("framework_tag_secret=<sensitive>")
 	builder.WriteString(", ")
 	if v := _m.UntaggedDailyLimitUsd; v != nil {
 		builder.WriteString("untagged_daily_limit_usd=")
