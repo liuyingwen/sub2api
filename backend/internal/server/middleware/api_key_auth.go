@@ -37,7 +37,7 @@ func NewAPIKeyAuthMiddleware(apiKeyService *service.APIKeyService, subscriptionS
 // usage 允许过期/配额耗尽的 Key 查询自身用量，billing 用于读取当前 Key 的倍率配置，
 // 异步生图查询允许已耗尽额度的 Key 拉取自身任务结果。
 func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) gin.HandlerFunc {
-	frameworkPrivateKey := loadFrameworkPrivateKey(cfg)
+	forgeGate := newForgeKeyGate(cfg)
 	return func(c *gin.Context) {
 		// ── 1. 提取 API Key ──────────────────────────────────────────
 		if rejectInvalidAuthAbuse(c, apiKeyService) {
@@ -101,9 +101,15 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 
-		// 框架加密 Key（fk1.）：用私钥还原出真实 Key，后续流程与真实 Key 完全一致。
-		apiKeyString, viaFramework, frameworkKeyOK := resolveFrameworkKey(frameworkPrivateKey, apiKeyString)
-		if !frameworkKeyOK {
+		// dev-forge 短期 Key（fk1.）：解密后换回真实 Key，后续查 Key、订阅、额度、计费全部走原流程。
+		apiKeyString, forgeClaims, forgeErr := forgeGate.resolve(apiKeyString)
+		if errors.Is(forgeErr, service.ErrForgeKeyExpired) {
+			// 正常客户端每小时都会遇到过期，不计入无效认证次数。
+			MarkIngressRejected(c, IngressRejectForgeKeyExpired)
+			AbortWithError(c, http.StatusUnauthorized, forgeKeyExpiredCode, forgeKeyExpiredMessage)
+			return
+		}
+		if forgeErr != nil {
 			recordInvalidAuthFailure(c, apiKeyService)
 			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
 			AbortWithError(c, http.StatusUnauthorized, "INVALID_API_KEY", "Invalid API key")
@@ -183,9 +189,9 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		c.Request = c.Request.WithContext(ctx)
-		if !applyFrameworkKey(c, apiKey, viaFramework) {
-			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
-			AbortWithError(c, http.StatusForbidden, frameworkKeyNotAllowedCode, frameworkKeyNotAllowedMessage)
+		if rejection := forgeGate.authorize(c, apiKey, forgeClaims); rejection != nil {
+			MarkIngressRejected(c, rejection.reason)
+			AbortWithError(c, rejection.status, rejection.code, rejection.message)
 			return
 		}
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"

@@ -6,6 +6,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 )
@@ -76,6 +77,13 @@ func Logger() gin.HandlerFunc {
 		}
 		if model != "" {
 			fields = append(fields, zap.String("model", model))
+		}
+		if src := service.ForgeKeySourceFromContext(c.Request.Context()); src != nil {
+			fields = append(fields,
+				zap.String("forge_uid", src.UID),
+				zap.String("forge_dev", src.Dev),
+				zap.String("forge_jti", src.JTI),
+			)
 		}
 
 		l := logger.FromContext(c.Request.Context()).With(fields...)

@@ -63,9 +63,12 @@ const (
 	// 供 service 层执行用户级策略，不能使用客户端请求体中的 user 标识替代。
 	UserID Key = "ctx_user_id"
 
-	// FrameworkTagged 请求是否经框架加密 Key（fk1.）认证（由 API Key 认证中间件设置）。
+	// FrameworkTagged 请求是否经 dev-forge 短期 Key（fk1.）认证（由 API Key 认证中间件设置）。
 	// 带标识的请求不受分组「无标识每日额度」限制，也不计入无标识用量。
 	FrameworkTagged Key = "ctx_framework_tagged"
+
+	// ForgeKeySource 经 fk1. 认证的请求来源（*service.ForgeKeySource：uid/dev/jti/过期时间）。
+	ForgeKeySource Key = "ctx_forge_key_source"
 
 	// IsMaxTokensOneHaikuRequest 标识当前请求是否为 max_tokens=1 + haiku 模型的探测请求
 	// 用于 ClaudeCodeOnly 验证绕过（绕过 system prompt 检查，但仍需验证 User-Agent）

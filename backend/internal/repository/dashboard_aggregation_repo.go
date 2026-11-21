@@ -248,6 +248,10 @@ func (r *dashboardAggregationRepository) CleanupUsageLogs(ctx context.Context, c
 	if err := r.cleanupUsageLogsBatches(ctx, cutoff); err != nil {
 		return err
 	}
+	// dev-forge 来源表按同一保留期清理（只有 fk1. 请求才会写入，体量远小于 usage_logs）。
+	if _, err := r.sql.ExecContext(ctx, `DELETE FROM usage_log_forge_sources WHERE created_at < $1`, cutoff.UTC()); err != nil {
+		return err
+	}
 	return r.SyncGroupUsageRollups(ctx, service.GroupUsageTodayStart(r.now()))
 }
 

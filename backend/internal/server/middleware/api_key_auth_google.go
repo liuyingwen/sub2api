@@ -23,7 +23,7 @@ func APIKeyAuthGoogle(apiKeyService *service.APIKeyService, cfg *config.Config) 
 //
 // It is intended for Gemini native endpoints (/v1beta) to match Gemini SDK expectations.
 func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) gin.HandlerFunc {
-	frameworkPrivateKey := loadFrameworkPrivateKey(cfg)
+	forgeGate := newForgeKeyGate(cfg)
 	return func(c *gin.Context) {
 		if rejectInvalidAuthAbuse(c, apiKeyService) {
 			abortWithGoogleError(c, 429, "Too many invalid authentication attempts; retry later")
@@ -58,9 +58,15 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			abortWithGoogleError(c, 401, "Invalid API key")
 			return
 		}
-		// 框架加密 Key（fk1.）：用私钥还原出真实 Key，与主中间件一致。
-		apiKeyString, viaFramework, frameworkKeyOK := resolveFrameworkKey(frameworkPrivateKey, apiKeyString)
-		if !frameworkKeyOK {
+		// dev-forge 短期 Key（fk1.）：解密后换回真实 Key，后续查 Key、订阅、额度、计费全部走原流程。
+		apiKeyString, forgeClaims, forgeErr := forgeGate.resolve(apiKeyString)
+		if errors.Is(forgeErr, service.ErrForgeKeyExpired) {
+			// 正常客户端每小时都会遇到过期，不计入无效认证次数。
+			MarkIngressRejected(c, IngressRejectForgeKeyExpired)
+			abortWithGoogleError(c, 401, forgeKeyExpiredMessage)
+			return
+		}
+		if forgeErr != nil {
 			recordInvalidAuthFailure(c, apiKeyService)
 			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
 			abortWithGoogleError(c, 401, "Invalid API key")
@@ -143,9 +149,9 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
-		if !applyFrameworkKey(c, apiKey, viaFramework) {
-			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
-			abortWithGoogleError(c, 403, frameworkKeyNotAllowedMessage)
+		if rejection := forgeGate.authorize(c, apiKey, forgeClaims); rejection != nil {
+			MarkIngressRejected(c, rejection.reason)
+			abortWithGoogleError(c, rejection.status, rejection.message)
 			return
 		}
 

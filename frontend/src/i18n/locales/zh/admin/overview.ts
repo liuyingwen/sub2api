@@ -1069,7 +1069,7 @@ export default {
         weeklyLimit: '每周限额（USD）',
         monthlyLimit: '每月限额（USD）',
         untaggedDailyLimit: '非框架调用每日限额（USD）',
-        untaggedDailyLimitHint: '直接使用真实 API Key（未经框架 fk1. 加密 Key）的请求每日最多可用的额度，计入每日限额之内；填 0 表示只能通过框架调用。留空表示不启用：不单独限制，且该分组不接受 fk1. 加密 Key',
+        untaggedDailyLimitHint: '未经 dev-forge（fk1. 短期 Key）、直接使用真实 API Key 的请求每日最多可用的额度，计入每日限额之内；填 0 表示只能通过 dev-forge 调用；留空不单独限制',
         defaultValidityDays: '默认有效期（天）',
         validityHint: '分配给用户时订阅的有效天数',
         noLimit: '无限制'

@@ -489,6 +489,8 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsExpiresWholeDaysBeforeDel
 	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*DELETE FROM usage_logs`).
 		WithArgs(alignedCutoff, usageLogsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`DELETE FROM usage_log_forge_sources WHERE created_at < \$1`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	expectGroupRollupPrecheck(mock, service.GroupUsageDate(service.GroupUsageTodayStart(fixedNow)), "Asia/Shanghai", true)
 
 	require.NoError(t, repo.CleanupUsageLogs(context.Background(), cutoff))
@@ -546,6 +548,8 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionedInvalidatesRet
 	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*WHERE created_at < \$1.*WHERE \(tableoid, ctid\) IN`).
 		WithArgs(cutoff, usageLogsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`DELETE FROM usage_log_forge_sources WHERE created_at < \$1`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	expectGroupRollupPrecheck(mock, service.GroupUsageDate(service.GroupUsageTodayStart(fixedNow)), "UTC", true)
 
 	require.NoError(t, repo.CleanupUsageLogs(context.Background(), cutoff))
@@ -615,6 +619,8 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsSkipsPartitionWhenDropLoc
 	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*DELETE FROM usage_logs`).
 		WithArgs(cutoff, usageLogsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, 5))
+	mock.ExpectExec(`DELETE FROM usage_log_forge_sources WHERE created_at < \$1`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	expectGroupRollupPrecheck(mock, service.GroupUsageDate(service.GroupUsageTodayStart(fixedNow)), "Asia/Shanghai", true)
 
 	require.NoError(t, repo.CleanupUsageLogs(context.Background(), cutoff))

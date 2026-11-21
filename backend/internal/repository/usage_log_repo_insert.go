@@ -152,7 +152,16 @@ const (
 	usageLogCreateStateCanceled
 )
 
+// Create 写入用量记录；经 fk1. 认证的请求额外写一条来源记录（uid/dev/jti）。
 func (r *usageLogRepository) Create(ctx context.Context, log *service.UsageLog) (bool, error) {
+	inserted, err := r.create(ctx, log)
+	if err == nil {
+		r.recordForgeSource(ctx, log)
+	}
+	return inserted, err
+}
+
+func (r *usageLogRepository) create(ctx context.Context, log *service.UsageLog) (bool, error) {
 	if log == nil {
 		return false, nil
 	}
@@ -168,7 +177,16 @@ func (r *usageLogRepository) Create(ctx context.Context, log *service.UsageLog) 
 	return r.createBatched(ctx, log)
 }
 
+// CreateBestEffort 同 Create，用于尽力写入路径。
 func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.UsageLog) error {
+	err := r.createBestEffort(ctx, log)
+	if err == nil {
+		r.recordForgeSource(ctx, log)
+	}
+	return err
+}
+
+func (r *usageLogRepository) createBestEffort(ctx context.Context, log *service.UsageLog) error {
 	if log == nil {
 		return nil
 	}

@@ -29,6 +29,8 @@ const (
 	IngressRejectInvalidAuthRateLimited IngressRejectReason = "invalid_auth_rate_limited"
 	IngressRejectAPIKeyAuthOverloaded   IngressRejectReason = "api_key_auth_overloaded"
 	IngressRejectModelNotAllowed        IngressRejectReason = "model_not_allowed"
+	IngressRejectForgeKeyExpired        IngressRejectReason = "forge_key_expired"
+	IngressRejectForgeKeyRequired       IngressRejectReason = "forge_key_required"
 )
 
 const ingressRejectReasonContextKey = "ingress_reject_reason"

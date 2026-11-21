@@ -3,10 +3,8 @@ package config
 
 import (
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
-	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"math"
@@ -113,60 +111,71 @@ type Config struct {
 	BatchImage              BatchImageConfig              `mapstructure:"batch_image"`
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
-	FrameworkAuth           FrameworkAuthConfig           `mapstructure:"framework_auth"`
+	ForgeKey                ForgeKeyConfig                `mapstructure:"forge_key"`
 
 	// Enforce only API-key spending windows in simple mode.
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
 }
 
-// FrameworkAuthConfig 框架加密 Key（fk1.）的全局参数。
+// ForgeKeyConfig dev-forge 短期 Key（fk1.）的参数。
 //
-// 运营方的框架用公钥把用户的真实 API Key 加密成 "fk1.<密文>" 交给 Agent 使用；
-// 服务端用这里配置的私钥解密还原出真实 Key。经 fk1. 解密成功的请求视为来自框架，
-// 不受分组「无框架标识每日限额」约束；直接使用真实 Key 的请求受该限额约束。
-// 未配置私钥时所有 fk1. Key 一律按无效 Key 拒绝。
-type FrameworkAuthConfig struct {
-	// PrivateKey RSA 私钥 PEM 内容（PKCS#8 或 PKCS#1）；环境变量里可用字面量 \n 代替换行。
-	PrivateKey string `mapstructure:"private_key"`
-	// PrivateKeyFile RSA 私钥 PEM 文件路径；PrivateKey 为空时使用。
-	PrivateKeyFile string `mapstructure:"private_key_file"`
+// Hub 用与这里相同的 AES-256-GCM 密钥把「真实 API Key + 过期时间 + 来源」加密成
+// "fk1.<base64url(nonce‖密文)>" 下发给 dev-forge；Sub2API 解密后换回真实 Key 走原有流程。
+// ManagedGroupIDs 中的分组只接受 fk1.，明文 Key 直接调用一律拒绝。
+type ForgeKeyConfig struct {
+	// Enabled 总开关；false 时 fk1. 一律按无效 Key 拒绝，受管分组规则也不生效。
+	Enabled bool `mapstructure:"enabled"`
+	// ManagedGroupIDs 受管分组：只接受 fk1.，且不允许 WebSocket。
+	ManagedGroupIDs []int64 `mapstructure:"managed_group_ids"`
+	// AESKeys base64 编码的 32 字节密钥，新的在前；轮换期新旧并存。
+	AESKeys []string `mapstructure:"aes_keys"`
+	// ClockSkewSeconds 判断过期时对 exp 的时钟容忍（秒），默认 120。
+	ClockSkewSeconds int `mapstructure:"clock_skew_seconds"`
 }
 
-// LoadPrivateKey 解析配置的 RSA 私钥；未配置时返回 (nil, nil)。
-func (c FrameworkAuthConfig) LoadPrivateKey() (*rsa.PrivateKey, error) {
-	pemText := strings.TrimSpace(c.PrivateKey)
-	if pemText == "" {
-		path := strings.TrimSpace(c.PrivateKeyFile)
-		if path == "" {
-			return nil, nil
+// DecodedAESKeys 解码 AESKeys；任意一把不是 base64 编码的 32 字节都返回错误（错误信息不含密钥）。
+func (c ForgeKeyConfig) DecodedAESKeys() ([][]byte, error) {
+	keys := make([][]byte, 0, len(c.AESKeys))
+	for i, raw := range c.AESKeys {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
 		}
-		raw, err := os.ReadFile(path)
+		key, err := base64.StdEncoding.DecodeString(raw)
 		if err != nil {
-			return nil, fmt.Errorf("read private_key_file: %w", err)
+			key, err = base64.RawStdEncoding.DecodeString(raw)
 		}
-		pemText = string(raw)
-	}
-	pemText = strings.ReplaceAll(pemText, `\n`, "\n")
-	block, _ := pem.Decode([]byte(pemText))
-	if block == nil {
-		return nil, fmt.Errorf("private key is not valid PEM")
-	}
-	var key *rsa.PrivateKey
-	if parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
-		rsaKey, ok := parsed.(*rsa.PrivateKey)
-		if !ok {
-			return nil, fmt.Errorf("private key must be an RSA key")
+		if err != nil || len(key) != 32 {
+			return nil, fmt.Errorf("aes_keys[%d] must be base64 of exactly 32 bytes", i)
 		}
-		key = rsaKey
-	} else if rsaKey, err1 := x509.ParsePKCS1PrivateKey(block.Bytes); err1 == nil {
-		key = rsaKey
-	} else {
-		return nil, fmt.Errorf("parse RSA private key: %w", err)
+		keys = append(keys, key)
 	}
-	if key.N.BitLen() < 2048 {
-		return nil, fmt.Errorf("RSA private key must be at least 2048 bits")
+	return keys, nil
+}
+
+// ClockSkew 返回 exp 的时钟容忍；未配置时 120 秒，负数按 0 处理。
+func (c ForgeKeyConfig) ClockSkew() time.Duration {
+	if c.ClockSkewSeconds < 0 {
+		return 0
 	}
-	return key, nil
+	return time.Duration(c.ClockSkewSeconds) * time.Second
+}
+
+// Validate 启用时必须至少有一把合法密钥。
+func (c ForgeKeyConfig) Validate() error {
+	keys, err := c.DecodedAESKeys()
+	if err != nil {
+		return err
+	}
+	if c.Enabled && len(keys) == 0 {
+		return fmt.Errorf("aes_keys must not be empty when enabled")
+	}
+	for _, id := range c.ManagedGroupIDs {
+		if id <= 0 {
+			return fmt.Errorf("managed_group_ids must be positive group IDs")
+		}
+	}
+	return nil
 }
 
 // SimpleModeConfig controls startup behavior in simple mode.
@@ -2533,9 +2542,11 @@ func setDefaults() {
 	viper.SetDefault("subscription_cache.l1_ttl_seconds", 10)
 	viper.SetDefault("subscription_cache.jitter_percent", 10)
 
-	// Framework-encrypted API keys (fk1.): disabled until an RSA private key is configured.
-	viper.SetDefault("framework_auth.private_key", "")
-	viper.SetDefault("framework_auth.private_key_file", "")
+	// dev-forge short-lived keys (fk1.): off until AES keys are injected.
+	viper.SetDefault("forge_key.enabled", false)
+	viper.SetDefault("forge_key.managed_group_ids", []int64{})
+	viper.SetDefault("forge_key.aes_keys", []string{})
+	viper.SetDefault("forge_key.clock_skew_seconds", 120)
 
 	// Dashboard cache
 	viper.SetDefault("dashboard_cache.enabled", true)
@@ -2872,8 +2883,8 @@ func setEnvReachableDefaults() {
 }
 
 func (c *Config) Validate() error {
-	if _, err := c.FrameworkAuth.LoadPrivateKey(); err != nil {
-		return fmt.Errorf("framework_auth: %w", err)
+	if err := c.ForgeKey.Validate(); err != nil {
+		return fmt.Errorf("forge_key: %w", err)
 	}
 	if c.Gateway.MinOutputTokens < 16 {
 		return fmt.Errorf("gateway.min_output_tokens must be at least 16")
