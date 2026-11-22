@@ -194,6 +194,14 @@ export default {
       "label": "读取全站经营报表",
       "category": "报表"
     },
+    "users_dapi_ukeys_dread": {
+      "label": "读取用户的 API Key（含明文 Key）",
+      "category": "用户"
+    },
+    "users_dapi_ukeys_dcreate": {
+      "label": "为用户在指定分组代建 API Key（已有则返回）",
+      "category": "用户"
+    },
     "users_dread": {
       "label": "读取全站用户资料（含联系方式）",
       "category": "用户"

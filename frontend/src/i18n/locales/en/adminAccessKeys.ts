@@ -194,6 +194,14 @@ export default {
       "label": "Read site-wide business reports",
       "category": "Reports"
     },
+    "users_dapi_ukeys_dread": {
+      "label": "Read a user's API keys (including the plaintext key)",
+      "category": "Users"
+    },
+    "users_dapi_ukeys_dcreate": {
+      "label": "Create an API key for a user in a group (returns the existing one if present)",
+      "category": "Users"
+    },
     "users_dread": {
       "label": "Read all user profiles (including contact details)",
       "category": "Users"
