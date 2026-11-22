@@ -639,6 +639,19 @@ gateway:
 # Logging Configuration
 # 日志配置
 # =============================================================================
+# Online Update Configuration
+# 在线更新配置
+# =============================================================================
+# Admin "update / rollback" downloads upstream Wei-Shaw/sub2api releases and replaces the
+# binary, which would overwrite this fork's changes. Off by default: no GitHub check, no
+# update prompt, update and rollback APIs return 403 ONLINE_UPDATE_DISABLED.
+# 管理后台的「在线更新 / 回滚」会下载上游 release 覆盖二进制，冲掉本分支的改动。默认关闭：
+# 不访问 GitHub、不提示更新，更新与回滚接口返回 403 ONLINE_UPDATE_DISABLED。新版本由运维手动构建部署。
+# Env: ONLINE_UPDATE_ENABLED
+online_update:
+  enabled: false
+
+# =============================================================================
 # dev-forge Short-lived Key Configuration
 # dev-forge 短期 Key 配置
 # =============================================================================

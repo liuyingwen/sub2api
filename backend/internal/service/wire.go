@@ -44,8 +44,13 @@ func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient)
 }
 
 // ProvideUpdateService creates UpdateService with BuildInfo
-func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, buildInfo BuildInfo) *UpdateService {
-	return NewUpdateService(cache, githubClient, buildInfo.Version, buildInfo.BuildType)
+// 在线更新默认关闭（online_update.enabled=false）：本分支由运维手动构建部署，上游 release 会覆盖定制改动。
+func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, buildInfo BuildInfo, cfg *config.Config) *UpdateService {
+	svc := NewUpdateService(cache, githubClient, buildInfo.Version, buildInfo.BuildType)
+	if cfg == nil || !cfg.OnlineUpdate.Enabled {
+		svc.DisableOnlineUpdate()
+	}
+	return svc
 }
 
 // ProvideEmailQueueService creates EmailQueueService with default worker count

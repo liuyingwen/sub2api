@@ -19,6 +19,7 @@ export interface VersionInfo {
   cached: boolean
   warning?: string
   build_type: string // "source" for manual builds, "release" for CI builds
+  online_update_disabled?: boolean // 在线更新/回滚已关闭（手动部署）
 }
 
 /**

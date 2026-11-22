@@ -112,9 +112,16 @@ type Config struct {
 	ImageStorage            ImageStorageConfig            `mapstructure:"image_storage"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
 	ForgeKey                ForgeKeyConfig                `mapstructure:"forge_key"`
+	OnlineUpdate            OnlineUpdateConfig            `mapstructure:"online_update"`
 
 	// Enforce only API-key spending windows in simple mode.
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
+}
+
+// OnlineUpdateConfig 管理后台的在线更新（从上游 GitHub release 下载并替换二进制）与在线回滚。
+// 默认关闭：本分支含定制改动，由运维手动构建部署。
+type OnlineUpdateConfig struct {
+	Enabled bool `mapstructure:"enabled"`
 }
 
 // ForgeKeyConfig dev-forge 短期 Key（fk1.）的参数。
@@ -2541,6 +2548,9 @@ func setDefaults() {
 	viper.SetDefault("subscription_cache.l1_size", 16384)
 	viper.SetDefault("subscription_cache.l1_ttl_seconds", 10)
 	viper.SetDefault("subscription_cache.jitter_percent", 10)
+
+	// Online update from upstream releases would overwrite this fork: off by default.
+	viper.SetDefault("online_update.enabled", false)
 
 	// dev-forge short-lived keys (fk1.): off until AES keys are injected.
 	viper.SetDefault("forge_key.enabled", false)

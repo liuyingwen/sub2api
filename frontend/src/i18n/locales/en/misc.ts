@@ -31,6 +31,7 @@ export default {
     refresh: 'Refresh',
     sourceMode: 'Source Build',
     sourceModeHint: 'Source build, use git pull to update',
+    onlineUpdateDisabled: 'Online update is disabled; new versions are deployed manually',
     updateNow: 'Update Now',
     updating: 'Updating...',
     updateComplete: 'Update Complete',
