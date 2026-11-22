@@ -444,6 +444,35 @@ func (s *UsageService) ListWithFilters(ctx context.Context, params pagination.Pa
 	return logs, result, nil
 }
 
+// UsageLogForgeSourceReader 批量读取用量记录的 dev-forge 来源（按 request_id + api_key_id）。
+type UsageLogForgeSourceReader interface {
+	GetForgeSources(ctx context.Context, logs []UsageLog) (map[UsageLogRef]ForgeKeySource, error)
+}
+
+// UsageLogRef 用量记录在 usage_logs 上的唯一键。
+type UsageLogRef struct {
+	RequestID string
+	APIKeyID  int64
+}
+
+// AttachForgeSources 为列表中经 fk1. 请求的记录填上 dev-forge 来源。失败只影响展示，不返回错误。
+func (s *UsageService) AttachForgeSources(ctx context.Context, logs []UsageLog) {
+	reader, ok := s.usageRepo.(UsageLogForgeSourceReader)
+	if !ok || len(logs) == 0 {
+		return
+	}
+	sources, err := reader.GetForgeSources(ctx, logs)
+	if err != nil || len(sources) == 0 {
+		return
+	}
+	for i := range logs {
+		if src, ok := sources[UsageLogRef{RequestID: logs[i].RequestID, APIKeyID: logs[i].APIKeyID}]; ok {
+			src := src
+			logs[i].ForgeSource = &src
+		}
+	}
+}
+
 // GetGlobalStats returns global usage stats for a time range.
 func (s *UsageService) GetGlobalStats(ctx context.Context, startTime, endTime time.Time) (*usagestats.UsageStats, error) {
 	stats, err := s.usageRepo.GetGlobalStats(ctx, startTime, endTime)

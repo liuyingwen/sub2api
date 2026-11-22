@@ -770,7 +770,14 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 	}
 	usageLog := usageLogFromServiceUser(l)
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
+	var forgeUID, forgeDev, forgeJTI *string
+	if src := l.ForgeSource; src != nil {
+		forgeUID, forgeDev, forgeJTI = nonEmptyStringPtr(src.UID), nonEmptyStringPtr(src.Dev), nonEmptyStringPtr(src.JTI)
+	}
 	return &AdminUsageLog{
+		ForgeUID:                forgeUID,
+		ForgeDev:                forgeDev,
+		ForgeJTI:                forgeJTI,
 		UsageLog:                usageLog,
 		UpstreamModel:           l.UpstreamModel,
 		UpstreamReasoningEffort: adminUpstreamReasoningEffort(l),
@@ -969,4 +976,11 @@ func PromoCodeUsageFromService(u *service.PromoCodeUsage) *PromoCodeUsage {
 		UsedAt:      u.UsedAt,
 		User:        UserFromServiceShallow(u.User),
 	}
+}
+
+func nonEmptyStringPtr(v string) *string {
+	if v = strings.TrimSpace(v); v == "" {
+		return nil
+	}
+	return &v
 }

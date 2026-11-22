@@ -1904,6 +1904,10 @@ export interface UsageLogAccountSummary {
 }
 
 export interface AdminUsageLog extends UsageLog {
+  // 经 dev-forge 短期 Key（fk1.）请求的来源：Hub 账号、设备 ID、短期 Key 编号
+  forge_uid?: string | null
+  forge_dev?: string | null
+  forge_jti?: string | null
   upstream_model?: string | null
   upstream_reasoning_effort?: string | null
   upstream_response_model?: string | null

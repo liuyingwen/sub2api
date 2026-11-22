@@ -713,6 +713,11 @@ type AdminUsageLog struct {
 	// IPAddress 用户请求 IP
 	IPAddress *string `json:"ip_address,omitempty"`
 
+	// ForgeUID / ForgeDev / ForgeJTI 经 dev-forge 短期 Key（fk1.）请求的来源：Hub 账号、设备 ID、短期 Key 编号。
+	ForgeUID *string `json:"forge_uid,omitempty"`
+	ForgeDev *string `json:"forge_dev,omitempty"`
+	ForgeJTI *string `json:"forge_jti,omitempty"`
+
 	// Account 最小账号信息（避免泄露敏感字段）
 	Account *AccountSummary `json:"account,omitempty"`
 }

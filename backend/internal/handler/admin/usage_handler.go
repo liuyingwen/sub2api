@@ -212,6 +212,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	h.usageService.AttachForgeSources(c.Request.Context(), records)
 
 	response.Paginated(c, adminUsageLogResponses(c, records), result.Total, page, pageSize)
 }

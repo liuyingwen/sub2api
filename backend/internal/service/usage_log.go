@@ -184,6 +184,9 @@ type UsageLog struct {
 	FirstTokenMs       *int
 	UserAgent          *string
 	IPAddress          *string
+	// ForgeSource 经 dev-forge 短期 Key（fk1.）请求的来源（uid/设备/jti），来自 usage_log_forge_sources；
+	// 仅在管理端列表中按需填充，不持久化到 usage_logs。
+	ForgeSource *ForgeKeySource
 	// SessionID is the explicit client-provided request correlation identifier
 	// (e.g. the session_id / X-Session-Id headers). Nil when the client sent no
 	// valid session header. It is never derived from prompt_cache_key or content.

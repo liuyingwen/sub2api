@@ -308,6 +308,21 @@
           <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
         </template>
 
+        <template #cell-forge_uid="{ row }">
+          <span v-if="row.forge_uid" class="block max-w-[220px] truncate font-mono text-xs text-gray-600 dark:text-gray-400" :title="row.forge_uid">{{ row.forge_uid }}</span>
+          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+        </template>
+
+        <template #cell-forge_dev="{ row }">
+          <span v-if="row.forge_dev" class="block max-w-[160px] truncate font-mono text-xs text-gray-600 dark:text-gray-400" :title="row.forge_dev">{{ row.forge_dev }}</span>
+          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+        </template>
+
+        <template #cell-forge_jti="{ row }">
+          <span v-if="row.forge_jti" class="block max-w-[140px] truncate font-mono text-xs text-gray-600 dark:text-gray-400" :title="row.forge_jti">{{ row.forge_jti }}</span>
+          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+        </template>
+
         <template #empty><EmptyState :message="t('usage.noRecords')" /></template>
       </DataTable>
     </div>
