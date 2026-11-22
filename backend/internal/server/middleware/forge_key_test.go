@@ -36,14 +36,21 @@ type forgeFixture struct {
 }
 
 // newForgeFixture 构造一个只认识 forgeTestRealKey 的认证环境，Key 属于 groupID。
+// 非受管分组默认开启框架额度（非框架调用每日限额 5），见 newForgeFixtureWithQuota。
 func newForgeFixture(t *testing.T, groupID int64, enabled bool, extraKeys ...[]byte) *forgeFixture {
+	t.Helper()
+	quota := 5.0
+	return newForgeFixtureWithQuota(t, groupID, enabled, &quota, extraKeys...)
+}
+
+func newForgeFixtureWithQuota(t *testing.T, groupID int64, enabled bool, untaggedLimit *float64, extraKeys ...[]byte) *forgeFixture {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	aesKey := make([]byte, 32)
 	_, err := rand.Read(aesKey)
 	require.NoError(t, err)
 
-	group := &service.Group{ID: groupID, Name: "g", Status: service.StatusActive, Platform: service.PlatformOpenAI, Hydrated: true}
+	group := &service.Group{ID: groupID, Name: "g", Status: service.StatusActive, Platform: service.PlatformOpenAI, Hydrated: true, UntaggedDailyLimitUSD: untaggedLimit}
 	user := &service.User{ID: 7, Email: forgeTestEmail, Role: service.RoleUser, Status: service.StatusActive, Balance: 10, Concurrency: 3}
 	apiKey := &service.APIKey{ID: 100, UserID: user.ID, Key: forgeTestRealKey, Status: service.StatusActive, User: user, Group: group}
 	apiKey.GroupID = &group.ID
@@ -144,8 +151,36 @@ func TestForgeKeyRegularGroupUnchanged(t *testing.T) {
 	require.Nil(t, seen.source)
 
 	w, seen = f.serve(f.main(), bearer(f.token(t)))
-	require.Equal(t, http.StatusOK, w.Code, "非受管分组也接受 fk1（上线第一步：两种 Key 并存）")
+	require.Equal(t, http.StatusOK, w.Code, "开启了框架额度的非受管分组：两种 Key 并存")
 	require.True(t, seen.tagged)
+}
+
+func TestForgeKeyGroupWithoutFrameworkQuotaOnlyAcceptsPlainKey(t *testing.T) {
+	f := newForgeFixtureWithQuota(t, forgeRegularGroup, true, nil)
+	w, _ := f.serve(f.main(), bearer(f.token(t)))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	requireAPIKeyAuthError(t, w, forgeKeyNotAllowedCode, forgeKeyNotAllowedMessage)
+
+	w, seen := f.serve(f.main(), bearer(forgeTestRealKey))
+	require.Equal(t, http.StatusOK, w.Code, "未开启框架额度的分组只用普通 Key")
+	require.False(t, seen.tagged)
+
+	google := APIKeyAuthWithSubscriptionGoogle(f.svc, nil, f.cfg)
+	w, _ = f.serve(google, map[string]string{"x-goog-api-key": f.token(t)})
+	require.Equal(t, http.StatusForbidden, w.Code)
+
+	zero := 0.0
+	onlyFramework := newForgeFixtureWithQuota(t, forgeRegularGroup, true, &zero)
+	w, _ = onlyFramework.serve(onlyFramework.main(), bearer(onlyFramework.token(t)))
+	require.Equal(t, http.StatusOK, w.Code, "限额为 0 也算开启了框架额度")
+}
+
+func TestForgeKeyManagedGroupWithoutQuotaStillAcceptsFk1(t *testing.T) {
+	f := newForgeFixtureWithQuota(t, forgeManagedGroup, true, nil)
+	w, _ := f.serve(f.main(), bearer(f.token(t)))
+	require.Equal(t, http.StatusOK, w.Code, "受管分组只接受 fk1，不受框架额度开关影响")
+	w, _ = f.serve(f.main(), bearer(forgeTestRealKey))
+	require.Equal(t, http.StatusForbidden, w.Code)
 }
 
 func TestForgeKeyExpired(t *testing.T) {

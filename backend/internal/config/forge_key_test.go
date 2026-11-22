@@ -58,3 +58,13 @@ func TestForgeKeyConfigRejectedAtStartup(t *testing.T) {
 	_, err := Load()
 	require.ErrorContains(t, err, "forge_key")
 }
+
+func TestForgeKeyConfigEmptyManagedGroupsFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("FORGE_KEY_ENABLED", "true")
+	t.Setenv("FORGE_KEY_MANAGED_GROUP_IDS", "")
+	t.Setenv("FORGE_KEY_AES_KEYS", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 32))))
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.ForgeKey.ManagedGroupIDs)
+}

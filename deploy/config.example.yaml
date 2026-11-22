@@ -660,6 +660,8 @@ online_update:
 # Sub2API decrypts it and continues with the real key (subscription, quota, rate limits and
 # billing unchanged); the usage source (uid/dev/jti) goes to usage_log_forge_sources and the
 # access log. fk1 requests are exempt from the group's untagged_daily_limit_usd.
+# - fk1 is only accepted on groups with framework quota on (untagged_daily_limit_usd set, incl. 0)
+#   or on managed groups; elsewhere => 403 FORGE_KEY_NOT_ALLOWED (plain keys only).
 # - managed_group_ids only accept fk1 (plain key => 403 FORGE_KEY_REQUIRED) and reject WebSocket.
 # - fk1 uid must equal the key owner's email (else 403 FORGE_KEY_USER_MISMATCH).
 # - Expired beyond clock_skew_seconds => 401 FORGE_KEY_EXPIRED; undecryptable => 401.
@@ -667,6 +669,8 @@ online_update:
 # Hub 签发 1 小时有效的 fk1. 短期 Key（AES-256-GCM，AAD 为 "fk1"，明文含真实 Key/过期时间/邮箱/设备/编号）。
 # Sub2API 解密后换回真实 Key 走原流程；来源（uid/dev/jti）写入 usage_log_forge_sources 与访问日志。
 # fk1. 请求不受分组「非框架调用每日限额」约束。
+# - 只有开启了框架额度（设置了「非框架调用每日限额」，含 0）的分组或受管分组才接受 fk1.，
+#   其余分组只接受普通 Key（fk1. 返回 403 FORGE_KEY_NOT_ALLOWED）。
 # - managed_group_ids：只接受 fk1.（明文 Key 返回 403 FORGE_KEY_REQUIRED），且不允许 WebSocket。
 # - fk1. 的 uid 必须等于 Key 所属用户邮箱，否则 403 FORGE_KEY_USER_MISMATCH。
 # - 过期超过 clock_skew_seconds 返回 401 FORGE_KEY_EXPIRED；解不开返回 401。

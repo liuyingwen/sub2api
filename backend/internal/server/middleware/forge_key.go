@@ -20,6 +20,8 @@ const (
 	forgeKeyUserMismatchMessage   = "Forge key does not belong to the owner of the API key"
 	forgeWebSocketNotAllowedCode  = "FORGE_WEBSOCKET_NOT_ALLOWED"
 	forgeWebSocketNotAllowedMsg   = "WebSocket is not available for team groups; use HTTP"
+	forgeKeyNotAllowedCode        = "FORGE_KEY_NOT_ALLOWED"
+	forgeKeyNotAllowedMessage     = "该 Key 所在分组未开启框架额度，不接受 dev-forge 短期 Key（fk1.），请使用普通 API Key。"
 	forgeKeyFallbackClockSkewSecs = 120
 )
 
@@ -92,6 +94,8 @@ type forgeKeyRejection struct {
 
 // authorize 在查到 Key 记录后执行 fk1. 相关规则，并把结果写入请求 context：
 //   - fk1. 的 uid 必须等于 Key 所属用户邮箱（不区分大小写），否则 403；
+//   - 分组未开启框架额度（未设置「非框架调用每日限额」）且不是受管分组 → 不接受 fk1.，403 FORGE_KEY_NOT_ALLOWED；
+//     开启了框架额度的分组 fk1. 与明文 Key 并存（fk1. 不受该限额约束，明文 Key 受约束）；
 //   - 受管分组只接受 fk1.，明文 Key 403 FORGE_KEY_REQUIRED；
 //   - 受管分组不允许 WebSocket（短期 Key 过期后长连接无法再校验）。
 func (g *forgeKeyGate) authorize(c *gin.Context, apiKey *service.APIKey, claims *service.ForgeKeyClaims) *forgeKeyRejection {
@@ -105,7 +109,12 @@ func (g *forgeKeyGate) authorize(c *gin.Context, apiKey *service.APIKey, claims 
 			return &forgeKeyRejection{403, forgeKeyUserMismatchCode, forgeKeyUserMismatchMessage, IngressRejectGroupNotAllowed}
 		}
 	}
-	if g.isManaged(apiKey) {
+	managed := g.isManaged(apiKey)
+	if claims != nil && !managed && !groupHasFrameworkQuota(apiKey) {
+		g.logRejection(apiKey, "fk1_on_group_without_framework_quota")
+		return &forgeKeyRejection{403, forgeKeyNotAllowedCode, forgeKeyNotAllowedMessage, IngressRejectGroupNotAllowed}
+	}
+	if managed {
 		if claims == nil {
 			g.logRejection(apiKey, "plain_key_on_managed_group")
 			return &forgeKeyRejection{403, forgeKeyRequiredCode, forgeKeyRequiredMessage, IngressRejectForgeKeyRequired}
@@ -117,6 +126,11 @@ func (g *forgeKeyGate) authorize(c *gin.Context, apiKey *service.APIKey, claims 
 	}
 	c.Request = c.Request.WithContext(service.WithForgeKeySource(c.Request.Context(), claims))
 	return nil
+}
+
+// groupHasFrameworkQuota 分组是否开启了框架额度（设置了「非框架调用每日限额」，含 0）。
+func groupHasFrameworkQuota(apiKey *service.APIKey) bool {
+	return apiKey != nil && apiKey.Group != nil && apiKey.Group.HasUntaggedDailyLimit()
 }
 
 func (g *forgeKeyGate) logRejection(apiKey *service.APIKey, reason string) {

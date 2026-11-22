@@ -1072,7 +1072,7 @@ export default {
         weeklyLimit: 'Weekly Limit (USD)',
         monthlyLimit: 'Monthly Limit (USD)',
         untaggedDailyLimit: 'Non-framework Daily Limit (USD)',
-        untaggedDailyLimitHint: 'Daily cap for requests that use the real API key directly instead of a dev-forge fk1. short-lived key, counted within the daily limit. 0 = dev-forge only. Empty = no separate cap.',
+        untaggedDailyLimitHint: 'Enables framework quota: daily cap for requests that use the real API key directly instead of a dev-forge fk1. short-lived key, counted within the daily limit. 0 = dev-forge only. Empty = framework quota off: the group only accepts plain API keys and rejects fk1. keys.',
         defaultValidityDays: 'Default Validity (Days)',
         validityHint: 'Number of days the subscription is valid when assigned to a user',
         noLimit: 'No limit'
