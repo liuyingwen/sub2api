@@ -220,6 +220,7 @@ import {
   reasoningEffortSourceOptionsForPlatform,
   reasoningEffortTargetOptionsForPlatform,
   reasoningEffortMappingDeny,
+  reasoningEffortMappingUnset,
   reasoningEffortOverLimitDeny,
   reasoningEffortOverLimitDowngrade,
   validateReasoningEffortMappings,
@@ -247,7 +248,14 @@ const reasoningEffortOptions = computed(() =>
   reasoningEffortOptionsForPlatform(props.platform),
 );
 const reasoningEffortSourceOptions = computed(() =>
-  reasoningEffortSourceOptionsForPlatform(props.platform),
+  reasoningEffortSourceOptionsForPlatform(props.platform).map((option) =>
+    option.value === reasoningEffortMappingUnset
+      ? {
+          ...option,
+          label: t("admin.groups.form.reasoningEffortFromUnset"),
+        }
+      : option,
+  ),
 );
 const reasoningEffortTargetOptions = computed(() =>
   reasoningEffortTargetOptionsForPlatform(props.platform).map((option) =>

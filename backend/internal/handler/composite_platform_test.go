@@ -119,7 +119,7 @@ func TestOpenAIReasoningEffortPolicyForCompositeTarget(t *testing.T) {
 	openAICtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	openAICtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	openAICtx.Request = openAICtx.Request.WithContext(service.WithResolvedTargetPlatform(openAICtx.Request.Context(), service.PlatformOpenAI))
-	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(openAICtx, apiKey, body)
+	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(openAICtx, apiKey, body, service.ReasoningEffortPathResponses)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.JSONEq(t, `{"reasoning":{"effort":"medium"}}`, string(got))
@@ -168,7 +168,7 @@ func TestOpenAIReasoningEffortPolicyForCompositeTarget(t *testing.T) {
 	denyCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	denyCtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	denyCtx.Request = denyCtx.Request.WithContext(service.WithResolvedTargetPlatform(denyCtx.Request.Context(), service.PlatformOpenAI))
-	_, _, err = applyOpenAIReasoningEffortPolicyForRequest(denyCtx, denyAPIKey, body)
+	_, _, err = applyOpenAIReasoningEffortPolicyForRequest(denyCtx, denyAPIKey, body, service.ReasoningEffortPathResponses)
 	require.Error(t, err)
 	var overLimit *service.ReasoningEffortOverLimitError
 	require.ErrorAs(t, err, &overLimit)
@@ -182,7 +182,7 @@ func TestOpenAIReasoningEffortPolicyForCompositeTarget(t *testing.T) {
 	mappingDenyCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	mappingDenyCtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	mappingDenyCtx.Request = mappingDenyCtx.Request.WithContext(service.WithResolvedTargetPlatform(mappingDenyCtx.Request.Context(), service.PlatformOpenAI))
-	_, changed, err = applyOpenAIReasoningEffortPolicyForRequest(mappingDenyCtx, mappingDenyAPIKey, body)
+	_, changed, err = applyOpenAIReasoningEffortPolicyForRequest(mappingDenyCtx, mappingDenyAPIKey, body, service.ReasoningEffortPathResponses)
 	require.Error(t, err)
 	require.False(t, changed)
 	var mappingDenied *service.ReasoningEffortMappingDeniedError
@@ -193,7 +193,7 @@ func TestOpenAIReasoningEffortPolicyForCompositeTarget(t *testing.T) {
 	grokCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	grokCtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	grokCtx.Request = grokCtx.Request.WithContext(service.WithResolvedTargetPlatform(grokCtx.Request.Context(), service.PlatformGrok))
-	got, changed, err = applyOpenAIReasoningEffortPolicyForRequest(grokCtx, apiKey, body)
+	got, changed, err = applyOpenAIReasoningEffortPolicyForRequest(grokCtx, apiKey, body, service.ReasoningEffortPathResponses)
 	require.NoError(t, err)
 	require.False(t, changed)
 	require.Equal(t, body, got)
@@ -208,7 +208,7 @@ func TestOpenAIShapedReasoningEffortPolicyForAnthropicGroup(t *testing.T) {
 		MaxReasoningEffort: "xhigh",
 	}}
 
-	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(c, apiKey, []byte(`{"reasoning":{"effort":"max"}}`))
+	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(c, apiKey, []byte(`{"reasoning":{"effort":"max"}}`), service.ReasoningEffortPathResponses)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Equal(t, "xhigh", gjson.GetBytes(got, "reasoning.effort").String())
@@ -266,6 +266,40 @@ func TestAnthropicCompositePolicyClampsUnsupportedMinimalToLow(t *testing.T) {
 	maxEffort, mappings := anthropicCompatibleReasoningEffortPolicy("minimal", []service.ReasoningEffortMapping{{From: "max", To: "minimal"}})
 	require.Equal(t, "low", maxEffort)
 	require.Equal(t, []service.ReasoningEffortMapping{{From: "max", To: "low"}}, mappings)
+}
+
+func TestUnsetReasoningEffortPolicyInjectsByEndpoint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	apiKey := &service.APIKey{Group: &service.Group{
+		Platform: service.PlatformComposite,
+		ReasoningEffortMappings: []service.ReasoningEffortMapping{
+			{From: service.ReasoningEffortMappingUnset, To: "minimal"},
+		},
+	}}
+
+	responsesCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	responsesCtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+	responsesCtx.Request = responsesCtx.Request.WithContext(service.WithResolvedTargetPlatform(responsesCtx.Request.Context(), service.PlatformOpenAI))
+	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(responsesCtx, apiKey, []byte(`{"model":"gpt-5.4","input":"hi"}`), service.ReasoningEffortPathResponses)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "minimal", gjson.GetBytes(got, "reasoning.effort").String())
+
+	chatCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	chatCtx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	chatCtx.Request = chatCtx.Request.WithContext(service.WithResolvedTargetPlatform(chatCtx.Request.Context(), service.PlatformOpenAI))
+	got, changed, err = applyOpenAIReasoningEffortPolicyForRequest(chatCtx, apiKey, []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}]}`), service.ReasoningEffortPathChatCompletions)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "minimal", gjson.GetBytes(got, "reasoning_effort").String())
+
+	anthropicCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	anthropicCtx.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	anthropicCtx.Request = anthropicCtx.Request.WithContext(service.WithResolvedTargetPlatform(anthropicCtx.Request.Context(), service.PlatformAnthropic))
+	got, changed, err = applyAnthropicReasoningEffortPolicyForRequest(anthropicCtx, apiKey, []byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`))
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, "low", gjson.GetBytes(got, "output_config.effort").String())
 }
 
 func TestClientRequestedModelUsesCompositePublicModel(t *testing.T) {

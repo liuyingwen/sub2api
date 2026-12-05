@@ -12,10 +12,6 @@ const openAIReasoningEffortValues = [
   "xhigh",
   "max",
 ] as const;
-const openAIReasoningEffortSourceValues = [
-  "none",
-  ...openAIReasoningEffortValues,
-] as const;
 
 const anthropicReasoningEffortValues = [
   "low",
@@ -34,6 +30,7 @@ const reasoningEffortMatchTypes: readonly ReasoningEffortMatchType[] = [
 export const reasoningEffortOverLimitDowngrade = "downgrade";
 export const reasoningEffortOverLimitDeny = "deny";
 export const reasoningEffortMappingDeny = "deny";
+export const reasoningEffortMappingUnset = "unset";
 
 const reasoningEffortValuesForPlatform = (
   platform: GroupPlatform,
@@ -60,10 +57,12 @@ export function reasoningEffortOptionsForPlatform(platform: GroupPlatform) {
 export function reasoningEffortSourceOptionsForPlatform(
   platform: GroupPlatform,
 ) {
-  return (supportsReasoningEffortPolicyPlatform(platform)
-    ? openAIReasoningEffortSourceValues
-    : []
-  ).map((value) => ({ value, label: value }));
+  const values = reasoningEffortValuesForPlatform(platform);
+  if (values.length === 0) return [];
+  return [reasoningEffortMappingUnset, "none", ...values].map((value) => ({
+    value,
+    label: value,
+  }));
 }
 
 export function reasoningEffortTargetOptionsForPlatform(
@@ -94,10 +93,13 @@ export function normalizeReasoningEffortSourceForPlatform(
   value: string | null | undefined,
 ): string {
   const normalized = value?.trim().toLowerCase() ?? "";
-  return supportsReasoningEffortPolicyPlatform(platform) &&
-    normalized === "none"
-    ? "none"
-    : normalizeReasoningEffortForPlatform(platform, value);
+  if (
+    supportsReasoningEffortPolicyPlatform(platform) &&
+    (normalized === reasoningEffortMappingUnset || normalized === "none")
+  ) {
+    return normalized;
+  }
+  return normalizeReasoningEffortForPlatform(platform, value);
 }
 
 export function normalizeReasoningEffortTargetForPlatform(

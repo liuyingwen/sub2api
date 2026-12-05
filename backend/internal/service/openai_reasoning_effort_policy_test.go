@@ -50,6 +50,7 @@ func TestCanonicalRequestedReasoningEffort(t *testing.T) {
 	require.Equal(t, "high", *claude)
 
 	require.Nil(t, CanonicalRequestedReasoningEffort([]byte(`{"model":"gpt-5.4"}`), "gpt-5.4"))
+	require.Nil(t, CanonicalRequestedReasoningEffort([]byte(`{"model":"gpt-5.4","reasoning_effort":"unset"}`), "gpt-5.4"))
 }
 
 func TestCanonicalRequestedReasoningEffortFromConfigurationUpdates(t *testing.T) {
@@ -220,6 +221,24 @@ func TestNormalizeReasoningEffortMappings(t *testing.T) {
 
 		_, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{{From: "low", To: "none"}})
 		require.ErrorContains(t, err, "empty or unknown")
+	})
+
+	t.Run("allows unset only as a source for supported platforms", func(t *testing.T) {
+		for _, platform := range []string{PlatformOpenAI, PlatformComposite, PlatformAnthropic} {
+			got, err := NormalizeReasoningEffortMappings(platform, []ReasoningEffortMapping{{From: " UNSET ", To: "low"}})
+			require.NoError(t, err)
+			require.Equal(t, []ReasoningEffortMapping{{From: ReasoningEffortMappingUnset, To: "low"}}, got)
+
+			gotDeny, err := NormalizeReasoningEffortMappings(platform, []ReasoningEffortMapping{{From: "unset", To: "deny"}})
+			require.NoError(t, err)
+			require.Equal(t, []ReasoningEffortMapping{{From: ReasoningEffortMappingUnset, To: ReasoningEffortMappingDeny}}, gotDeny)
+		}
+
+		_, err := NormalizeReasoningEffortMappings(PlatformOpenAI, []ReasoningEffortMapping{{From: "low", To: "unset"}})
+		require.ErrorContains(t, err, "empty or unknown")
+
+		_, err = NormalizeReasoningEffortMappings(PlatformGemini, []ReasoningEffortMapping{{From: "unset", To: "low"}})
+		require.ErrorContains(t, err, "only supported for platforms")
 	})
 
 	t.Run("allows deny as a mapping target", func(t *testing.T) {
@@ -567,6 +586,160 @@ func TestApplyOpenAIReasoningEffortPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyReasoningEffortPolicyUnset(t *testing.T) {
+	t.Parallel()
+
+	unsetToLow := []ReasoningEffortMapping{{From: ReasoningEffortMappingUnset, To: "low"}}
+
+	t.Run("injects into endpoint default path when omitted", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			body        string
+			defaultPath string
+			wantPath    string
+			want        string
+		}{
+			{
+				name:        "responses",
+				body:        `{"model":"gpt-5.4","input":"hi"}`,
+				defaultPath: ReasoningEffortPathResponses,
+				wantPath:    ReasoningEffortPathResponses,
+				want:        "low",
+			},
+			{
+				name:        "chat completions",
+				body:        `{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}]}`,
+				defaultPath: ReasoningEffortPathChatCompletions,
+				wantPath:    ReasoningEffortPathChatCompletions,
+				want:        "low",
+			},
+			{
+				name:        "anthropic messages",
+				body:        `{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}]}`,
+				defaultPath: ReasoningEffortPathAnthropic,
+				wantPath:    ReasoningEffortPathAnthropic,
+				want:        "low",
+			},
+			{
+				name:        "preserves existing reasoning fields",
+				body:        `{"model":"gpt-5.4","reasoning":{"summary":"auto"}}`,
+				defaultPath: ReasoningEffortPathResponses,
+				wantPath:    ReasoningEffortPathResponses,
+				want:        "low",
+			},
+			{
+				name:        "replaces null parent object",
+				body:        `{"model":"gpt-5.4","reasoning":null}`,
+				defaultPath: ReasoningEffortPathResponses,
+				wantPath:    ReasoningEffortPathResponses,
+				want:        "low",
+			},
+			{
+				name:        "replaces blank string field",
+				body:        `{"model":"gpt-5.4","reasoning_effort":"  "}`,
+				defaultPath: ReasoningEffortPathChatCompletions,
+				wantPath:    ReasoningEffortPathChatCompletions,
+				want:        "low",
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				got, changed, err := ApplyReasoningEffortPolicyWithPath([]byte(tc.body), "", unsetToLow, "", tc.defaultPath)
+				require.NoError(t, err)
+				require.True(t, changed)
+				require.Equal(t, tc.want, gjson.GetBytes(got, tc.wantPath).String())
+				if tc.name == "preserves existing reasoning fields" {
+					require.Equal(t, "auto", gjson.GetBytes(got, "reasoning.summary").String())
+				}
+			})
+		}
+	})
+
+	t.Run("respects ceiling, model scope, deny, and single hop", func(t *testing.T) {
+		got, changed, err := ApplyReasoningEffortPolicyWithPath(
+			[]byte(`{"model":"gpt-5.4"}`),
+			"medium",
+			[]ReasoningEffortMapping{{From: ReasoningEffortMappingUnset, To: "high"}},
+			ReasoningEffortOverLimitDowngrade,
+			ReasoningEffortPathResponses,
+		)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "medium", gjson.GetBytes(got, "reasoning.effort").String())
+
+		_, changed, err = ApplyReasoningEffortPolicyWithPath(
+			[]byte(`{"model":"gpt-5.4"}`),
+			"medium",
+			[]ReasoningEffortMapping{{From: ReasoningEffortMappingUnset, To: "high"}},
+			ReasoningEffortOverLimitDeny,
+			ReasoningEffortPathResponses,
+		)
+		require.False(t, changed)
+		var overLimit *ReasoningEffortOverLimitError
+		require.ErrorAs(t, err, &overLimit)
+		require.Equal(t, "high", overLimit.Requested)
+		require.Equal(t, "medium", overLimit.Max)
+
+		_, changed, err = ApplyReasoningEffortPolicy(
+			[]byte(`{"model":"gpt-5.4"}`),
+			"",
+			[]ReasoningEffortMapping{{From: ReasoningEffortMappingUnset, To: ReasoningEffortMappingDeny}},
+			"",
+		)
+		require.False(t, changed)
+		var mappingDenied *ReasoningEffortMappingDeniedError
+		require.ErrorAs(t, err, &mappingDenied)
+		require.Equal(t, ReasoningEffortMappingUnset, mappingDenied.Requested)
+
+		got, changed, err = ApplyReasoningEffortPolicyWithPath(
+			[]byte(`{"model":"o3"}`),
+			"",
+			[]ReasoningEffortMapping{{From: ReasoningEffortMappingUnset, To: "low", MatchType: domain.ReasoningEffortMatchPrefix, Model: "gpt"}},
+			"",
+			ReasoningEffortPathResponses,
+		)
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.False(t, gjson.GetBytes(got, "reasoning.effort").Exists())
+
+		got, changed, err = ApplyReasoningEffortPolicyWithPath(
+			[]byte(`{"model":"gpt-5.4"}`),
+			"",
+			[]ReasoningEffortMapping{
+				{From: ReasoningEffortMappingUnset, To: "low"},
+				{From: "low", To: "high"},
+			},
+			"",
+			ReasoningEffortPathResponses,
+		)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, "low", gjson.GetBytes(got, "reasoning.effort").String())
+	})
+
+	t.Run("does not trigger for explicit effort, literal unset, non-string, or configuration_update", func(t *testing.T) {
+		for _, body := range []string{
+			`{"model":"gpt-5.4","reasoning":{"effort":"none"}}`,
+			`{"model":"gpt-5.4","reasoning_effort":"high"}`,
+			`{"model":"gpt-5.4","reasoning_effort":"unset"}`,
+			`{"model":"gpt-5.4","reasoning_effort":{"level":"high"}}`,
+			`{"model":"gpt-6.1-sol","input":[{"type":"configuration_update","reasoning":{"effort":"high"}}]}`,
+		} {
+			got, changed, err := ApplyReasoningEffortPolicyWithPath([]byte(body), "", unsetToLow, "", ReasoningEffortPathResponses)
+			require.NoError(t, err, body)
+			require.False(t, changed, body)
+			require.Equal(t, body, string(got))
+		}
+	})
+
+	t.Run("websocket ingress injects reasoning.effort when omitted", func(t *testing.T) {
+		hooks := &OpenAIWSIngressHooks{ReasoningEffortMappings: unsetToLow}
+		got, err := applyOpenAIWSReasoningEffortPolicy([]byte(`{"type":"response.create","model":"gpt-5.4","input":"hi"}`), hooks)
+		require.NoError(t, err)
+		require.Equal(t, "low", gjson.GetBytes(got, "reasoning.effort").String())
+	})
 }
 
 func TestReasoningEffortMappingDeniedError(t *testing.T) {

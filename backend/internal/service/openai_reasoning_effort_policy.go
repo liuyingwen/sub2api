@@ -23,16 +23,36 @@ const (
 	// ReasoningEffortMappingDeny is a mapping target that rejects the request
 	// when the matching source reasoning effort is present.
 	ReasoningEffortMappingDeny = "deny"
+	// ReasoningEffortMappingUnset is a mapping source that matches requests
+	// omitting reasoning effort (distinct from explicit "none").
+	ReasoningEffortMappingUnset = "unset"
+
+	ReasoningEffortPathResponses       = "reasoning.effort"
+	ReasoningEffortPathChatCompletions = "reasoning_effort"
+	ReasoningEffortPathAnthropic       = "output_config.effort"
 )
+
+var reasoningEffortFieldPaths = []string{
+	ReasoningEffortPathResponses,
+	ReasoningEffortPathChatCompletions,
+	ReasoningEffortPathAnthropic,
+}
 
 var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 var anthropicReasoningEffortValues = []string{"low", "medium", "high", "xhigh", "max"}
 
-func normalizeReasoningEffortMappingSource(raw string) string {
+func normalizeExplicitReasoningEffort(raw string) string {
 	if strings.EqualFold(strings.TrimSpace(raw), "none") {
 		return "none"
 	}
 	return NormalizeMaxReasoningEffort(raw)
+}
+
+func normalizeReasoningEffortMappingSource(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), ReasoningEffortMappingUnset) {
+		return ReasoningEffortMappingUnset
+	}
+	return normalizeExplicitReasoningEffort(raw)
 }
 
 func normalizeReasoningEffortMappingTarget(raw string) string {
@@ -53,6 +73,7 @@ type openAIReasoningEffortPolicy struct {
 	maxEffort string
 	overLimit string
 	mappings  []ReasoningEffortMapping
+	unsetOnly bool
 }
 
 // ReasoningEffortOverLimitError is returned when a group policy is set to deny
@@ -353,14 +374,14 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 		if len(from) > maxReasoningEffortValueLen || len(to) > maxReasoningEffortValueLen {
 			return nil, fmt.Errorf("reasoning effort mapping %d values cannot exceed %d characters", i+1, maxReasoningEffortValueLen)
 		}
-		if from != "none" {
+		if from != "none" && from != ReasoningEffortMappingUnset {
 			if _, err := normalizeMaxReasoningEffortForPlatform(platform, from); err != nil {
 				return nil, fmt.Errorf("reasoning effort mapping %d source: %w", i+1, err)
 			}
 		} else if len(reasoningEffortValuesForPlatform(platform)) == 0 {
 			return nil, fmt.Errorf(
-				"reasoning effort mapping %d source: reasoning effort policy is only supported for platforms %q and %q",
-				i+1, PlatformOpenAI, PlatformComposite,
+				"reasoning effort mapping %d source: reasoning effort policy is only supported for platforms %q, %q, and %q",
+				i+1, PlatformAnthropic, PlatformOpenAI, PlatformComposite,
 			)
 		}
 		if to != ReasoningEffortMappingDeny {
@@ -448,20 +469,40 @@ func WithOpenAIReasoningEffortPolicy(ctx context.Context, maxEffort string, mapp
 }
 
 // WithOpenAIReasoningEffortPolicyForMessages preserves ordinary bridge defaults,
-// but retains ceilings and none mappings for explicitly disabled thinking.
+// retains ceilings and none mappings for explicitly disabled thinking, and applies
+// unset mappings when the client omits output_config.effort without disabling thinking.
 func WithOpenAIReasoningEffortPolicyForMessages(ctx context.Context, body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) context.Context {
-	effort := gjson.GetBytes(body, "output_config.effort")
+	effort := gjson.GetBytes(body, ReasoningEffortPathAnthropic)
 	if effort.Type != gjson.String || strings.TrimSpace(effort.String()) == "" {
-		if gjson.GetBytes(body, "thinking.type").String() != "disabled" {
-			maxEffort = ""
+		if gjson.GetBytes(body, "thinking.type").String() == "disabled" {
+			noneMappings := make([]ReasoningEffortMapping, 0, len(mappings))
+			for _, mapping := range mappings {
+				if normalizeReasoningEffortMappingSource(mapping.From) == "none" {
+					noneMappings = append(noneMappings, mapping)
+				}
+			}
+			return WithOpenAIReasoningEffortPolicy(ctx, maxEffort, noneMappings, overLimit)
 		}
-		noneMappings := make([]ReasoningEffortMapping, 0, len(mappings))
-		for _, mapping := range mappings {
-			if normalizeReasoningEffortMappingSource(mapping.From) == "none" {
-				noneMappings = append(noneMappings, mapping)
+		if !effort.Exists() || effort.Type == gjson.Null || effort.Type == gjson.String {
+			unsetMappings := make([]ReasoningEffortMapping, 0, len(mappings))
+			for _, mapping := range mappings {
+				if normalizeReasoningEffortMappingSource(mapping.From) == ReasoningEffortMappingUnset {
+					unsetMappings = append(unsetMappings, mapping)
+				}
+			}
+			if len(unsetMappings) > 0 {
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				return context.WithValue(ctx, openAIReasoningEffortPolicyContextKey{}, openAIReasoningEffortPolicy{
+					maxEffort: maxEffort,
+					overLimit: overLimit,
+					mappings:  unsetMappings,
+					unsetOnly: true,
+				})
 			}
 		}
-		mappings = noneMappings
+		return WithOpenAIReasoningEffortPolicy(ctx, "", nil, overLimit)
 	}
 	return WithOpenAIReasoningEffortPolicy(ctx, maxEffort, mappings, overLimit)
 }
@@ -476,12 +517,12 @@ func ApplyOpenAIReasoningEffortPolicyFromContext(ctx context.Context, body []byt
 	if !ok {
 		return body, false, nil
 	}
-	return ApplyOpenAIReasoningEffortPolicy(body, policy.maxEffort, policy.mappings, policy.overLimit)
+	return applyReasoningEffortPolicy(body, policy.maxEffort, policy.mappings, policy.overLimit, "", policy.unsetOnly)
 }
 
 func mapReasoningEffort(raw string, mappings []ReasoningEffortMapping, requestModel string) (string, bool) {
 	value := strings.TrimSpace(raw)
-	canonical := normalizeReasoningEffortMappingSource(value)
+	canonical := normalizeExplicitReasoningEffort(value)
 	if canonical == "" {
 		return value, false
 	}
@@ -513,62 +554,173 @@ func sanitizeGroupReasoningEffortPolicy(group *Group) {
 	group.ReasoningEffortMappings = mappings
 }
 
+func setReasoningEffortField(body []byte, path, value string) ([]byte, error) {
+	if parent, _, ok := strings.Cut(path, "."); ok {
+		parentField := gjson.GetBytes(body, parent)
+		if parentField.Exists() && !parentField.IsObject() {
+			if parentField.Type != gjson.Null {
+				return body, fmt.Errorf("cannot set %s on non-object %s", path, parent)
+			}
+			// Replace null parent (e.g. "reasoning": null) so sjson can create the object.
+			var err error
+			body, err = sjson.DeleteBytes(body, parent)
+			if err != nil {
+				return body, err
+			}
+		}
+	}
+	return sjson.SetBytes(body, path, value)
+}
+
+func applyCeilingToReasoningEffort(effective string, hasMax bool, maxRank int, canonicalMax string, deny bool) (string, error) {
+	if currentRank, recognized := reasoningEffortRank(effective); recognized {
+		effective = NormalizeMaxReasoningEffort(effective)
+		if hasMax && currentRank > maxRank {
+			if deny {
+				return "", &ReasoningEffortOverLimitError{Requested: effective, Max: canonicalMax}
+			}
+			effective = canonicalMax
+		}
+	}
+	return effective, nil
+}
+
 // ApplyReasoningEffortPolicy applies one mapping (optionally scoped to
 // the request model by exact name, prefix, or suffix) and then either caps
 // known effort levels or rejects the request when the group is configured to
 // deny values above the ceiling. A mapping whose target is deny rejects the
 // request when that source value is present. Omitted values remain untouched
-// so upstream defaults stay in control. It understands both OpenAI and
-// Anthropic request field shapes.
+// unless a matching "unset" mapping is configured and defaultPath is known.
+// It understands both OpenAI and Anthropic request field shapes.
 func ApplyReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
+	return applyReasoningEffortPolicy(body, maxEffort, mappings, overLimit, "", false)
+}
+
+// ApplyReasoningEffortPolicyWithPath applies the reasoning effort policy and
+// injects the mapped value at defaultPath when the client omits reasoning effort
+// and an "unset" mapping matches.
+func ApplyReasoningEffortPolicyWithPath(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit, defaultPath string) ([]byte, bool, error) {
+	return applyReasoningEffortPolicy(body, maxEffort, mappings, overLimit, defaultPath, false)
+}
+
+func applyReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit, defaultPath string, unsetOnly bool) ([]byte, bool, error) {
 	maxRank, hasMax := reasoningEffortRank(maxEffort)
 	if len(body) == 0 || (!hasMax && len(mappings) == 0) {
 		return body, false, nil
 	}
 	deny := hasMax && NormalizeMaxReasoningEffortOverLimit(overLimit) == ReasoningEffortOverLimitDeny
 	canonicalMax := NormalizeMaxReasoningEffort(maxEffort)
-
 	requestModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+
+	if unsetOnly {
+		mapping, ok := selectReasoningEffortMapping(mappings, ReasoningEffortMappingUnset, requestModel)
+		if !ok {
+			return body, false, nil
+		}
+		effective := strings.TrimSpace(mapping.To)
+		if isReasoningEffortMappingDeny(effective) {
+			return body, false, &ReasoningEffortMappingDeniedError{Requested: ReasoningEffortMappingUnset}
+		}
+		capped, err := applyCeilingToReasoningEffort(effective, hasMax, maxRank, canonicalMax, deny)
+		if err != nil {
+			return body, false, err
+		}
+		targetPath := defaultPath
+		for _, path := range reasoningEffortFieldPaths {
+			if field := gjson.GetBytes(body, path); field.Exists() {
+				if field.Type == gjson.String && field.String() == capped {
+					return body, false, nil
+				}
+				targetPath = path
+				break
+			}
+		}
+		if targetPath == "" {
+			return body, false, nil
+		}
+		updated, err := setReasoningEffortField(body, targetPath, capped)
+		if err != nil {
+			return body, false, nil
+		}
+		return updated, true, nil
+	}
+
 	result := body
 	changed := false
-	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
+	hasExplicitField := false
+	blankFieldPath := ""
+	for _, path := range reasoningEffortFieldPaths {
 		field := gjson.GetBytes(result, path)
-		if !field.Exists() || field.Type != gjson.String {
+		if !field.Exists() {
+			continue
+		}
+		if field.Type == gjson.Null {
+			if blankFieldPath == "" {
+				blankFieldPath = path
+			}
+			continue
+		}
+		if field.Type != gjson.String {
+			hasExplicitField = true
 			continue
 		}
 		original := strings.TrimSpace(field.String())
 		if original == "" {
+			if blankFieldPath == "" {
+				blankFieldPath = path
+			}
 			continue
 		}
+		hasExplicitField = true
 
 		effective, mapped := mapReasoningEffort(original, mappings, requestModel)
 		if mapped && isReasoningEffortMappingDeny(effective) {
-			requested := normalizeReasoningEffortMappingSource(original)
+			requested := normalizeExplicitReasoningEffort(original)
 			if requested == "" {
 				requested = original
 			}
 			return body, false, &ReasoningEffortMappingDeniedError{Requested: requested}
 		}
-		if currentRank, recognized := reasoningEffortRank(effective); recognized {
-			effective = NormalizeMaxReasoningEffort(effective)
-			if hasMax && currentRank > maxRank {
-				if deny {
-					return body, false, &ReasoningEffortOverLimitError{Requested: effective, Max: canonicalMax}
-				}
-				effective = canonicalMax
-			}
+		capped, err := applyCeilingToReasoningEffort(effective, hasMax, maxRank, canonicalMax, deny)
+		if err != nil {
+			return body, false, err
 		}
-		if effective == original {
+		if capped == original {
 			continue
 		}
 
-		updated, err := sjson.SetBytes(result, path, effective)
+		updated, err := sjson.SetBytes(result, path, capped)
 		if err != nil {
 			continue
 		}
 		result = updated
 		changed = true
 	}
+
+	if !hasExplicitField && latestResponsesInputEffort(result) == "" {
+		if mapping, ok := selectReasoningEffortMapping(mappings, ReasoningEffortMappingUnset, requestModel); ok {
+			effective := strings.TrimSpace(mapping.To)
+			if isReasoningEffortMappingDeny(effective) {
+				return body, false, &ReasoningEffortMappingDeniedError{Requested: ReasoningEffortMappingUnset}
+			}
+			capped, err := applyCeilingToReasoningEffort(effective, hasMax, maxRank, canonicalMax, deny)
+			if err != nil {
+				return body, false, err
+			}
+			targetPath := defaultPath
+			if targetPath == "" {
+				targetPath = blankFieldPath
+			}
+			if targetPath != "" {
+				updated, err := setReasoningEffortField(result, targetPath, capped)
+				if err == nil {
+					result = updated
+					changed = true
+				}
+			}
+		}
+	}
+
 	return result, changed, nil
 }
 
@@ -576,7 +728,7 @@ func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHo
 	if hooks == nil || (hooks.MaxReasoningEffort == "" && len(hooks.ReasoningEffortMappings) == 0) {
 		return payload, nil
 	}
-	capped, changed, err := ApplyOpenAIReasoningEffortPolicy(payload, hooks.MaxReasoningEffort, hooks.ReasoningEffortMappings, hooks.MaxReasoningEffortOverLimit)
+	capped, changed, err := ApplyOpenAIReasoningEffortPolicyWithPath(payload, hooks.MaxReasoningEffort, hooks.ReasoningEffortMappings, hooks.MaxReasoningEffortOverLimit, ReasoningEffortPathResponses)
 	if err != nil {
 		return payload, err
 	}
@@ -589,4 +741,10 @@ func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHo
 // ApplyOpenAIReasoningEffortPolicy is retained for OpenAI forwarding callers.
 func ApplyOpenAIReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
 	return ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+}
+
+// ApplyOpenAIReasoningEffortPolicyWithPath is retained for OpenAI forwarding callers
+// that know the request endpoint's reasoning effort field shape.
+func ApplyOpenAIReasoningEffortPolicyWithPath(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit, defaultPath string) ([]byte, bool, error) {
+	return ApplyReasoningEffortPolicyWithPath(body, maxEffort, mappings, overLimit, defaultPath)
 }

@@ -104,6 +104,11 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 					{name: "within ceiling", effort: "low", ceiling: "medium", want: "low"},
 					{name: "no policy", effort: "high", want: "high"},
 					{name: "omitted", ceiling: "medium"},
+					{name: "unset mapping", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "low"}}, want: "low"},
+					{name: "unset mapping then ceiling", ceiling: "medium", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "high"}}, want: "medium"},
+					{name: "unset model mapping", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "low", MatchType: "exact", Model: model}}, want: "low"},
+					{name: "unset other model mapping", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "low", MatchType: "exact", Model: "other-model"}}},
+					{name: "unset deny mapping", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: service.ReasoningEffortMappingDeny}}, denied: true},
 				} {
 					t.Run(fmt.Sprintf("%s/%s/stream=%t/%s", endpoint, platform, stream, tc.name), func(t *testing.T) {
 						cfg := &config.Config{}
@@ -188,7 +193,13 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 						require.Len(t, usageRepo.created, 1)
 						usage := <-usageRepo.created
 						if tc.effort == "" {
-							require.Nil(t, usage.RequestedReasoningEffort)
+							if tc.want == "" {
+								require.Nil(t, usage.RequestedReasoningEffort)
+								require.Nil(t, usage.ReasoningEffort)
+							} else {
+								require.Equal(t, &tc.want, usage.RequestedReasoningEffort)
+								require.Equal(t, &tc.want, usage.ReasoningEffort)
+							}
 						} else {
 							require.Equal(t, &tc.effort, usage.RequestedReasoningEffort)
 							require.Equal(t, &tc.want, usage.ReasoningEffort)

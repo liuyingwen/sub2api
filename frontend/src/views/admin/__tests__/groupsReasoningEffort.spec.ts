@@ -13,6 +13,7 @@ import {
   reasoningEffortSourceOptionsForPlatform,
   reasoningEffortTargetOptionsForPlatform,
   reasoningEffortMappingDeny,
+  reasoningEffortMappingUnset,
   reasoningEffortOverLimitDeny,
   reasoningEffortOverLimitDowngrade,
   normalizeReasoningEffortTargetForPlatform,
@@ -40,7 +41,7 @@ describe("groupsReasoningEffort", () => {
         reasoningEffortSourceOptionsForPlatform(platform).map(
           (option) => option.value,
         ),
-      ).toEqual(["none", ...expected]);
+      ).toEqual([reasoningEffortMappingUnset, "none", ...expected]);
       expect(
         reasoningEffortTargetOptionsForPlatform(platform).map(
           (option) => option.value,
@@ -53,6 +54,11 @@ describe("groupsReasoningEffort", () => {
         (option) => option.value,
       ),
     ).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(
+      reasoningEffortSourceOptionsForPlatform("anthropic").map(
+        (option) => option.value,
+      ),
+    ).toEqual([reasoningEffortMappingUnset, "none", "low", "medium", "high", "xhigh", "max"]);
     expect(
       reasoningEffortTargetOptionsForPlatform("anthropic").map(
         (option) => option.value,
@@ -102,6 +108,33 @@ describe("groupsReasoningEffort", () => {
       [invalidTarget.pairs[0].id]: { to: "unsupportedTo" },
     });
     expect(normalizeReasoningEffortForPlatform("openai", "none")).toBe("");
+  });
+
+  it("hydrates and validates unset only as a mapping source", () => {
+    for (const platform of ["openai", "composite", "anthropic"] as const) {
+      const rows = reasoningEffortMappingsToRows(
+        [{ from: " UNSET ", to: "low" }],
+        platform,
+      );
+      expect(reasoningEffortMappingsToAPI(rows)).toEqual([
+        { from: reasoningEffortMappingUnset, to: "low" },
+      ]);
+      expect(validateReasoningEffortMappings(rows, platform)).toEqual({});
+      expect(normalizeReasoningEffortSourceForPlatform(platform, " UNSET ")).toBe(
+        reasoningEffortMappingUnset,
+      );
+    }
+
+    const invalidTarget = createReasoningEffortMappingRow({
+      from: "low",
+      to: reasoningEffortMappingUnset,
+    });
+    expect(validateReasoningEffortMappings([invalidTarget], "openai")).toEqual({
+      [invalidTarget.pairs[0].id]: { to: "unsupportedTo" },
+    });
+    expect(normalizeReasoningEffortForPlatform("openai", "unset")).toBe("");
+    expect(normalizeReasoningEffortTargetForPlatform("openai", "unset")).toBe("");
+    expect(normalizeReasoningEffortSourceForPlatform("gemini", "unset")).toBe("");
   });
 
   it("hydrates and validates deny only as a mapping target", () => {

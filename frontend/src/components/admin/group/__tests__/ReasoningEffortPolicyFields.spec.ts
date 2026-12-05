@@ -13,9 +13,9 @@ vi.mock("vue-i18n", async () => {
 });
 
 describe("ReasoningEffortPolicyFields", () => {
-  it("offers none only in the mapping source selector", () => {
+  it("offers unset and none only in the mapping source selector", () => {
     const mapping = createReasoningEffortMappingRow({
-      from: "none",
+      from: "unset",
       to: "low",
     });
     const wrapper = mount(ReasoningEffortPolicyFields, {
@@ -32,7 +32,7 @@ describe("ReasoningEffortPolicyFields", () => {
           Select: {
             props: ["id", "options"],
             template:
-              '<div :id="id"><span v-for="option in options" :key="option.value" :data-value="option.value" /></div>',
+              '<div :id="id"><span v-for="option in options" :key="option.value" :data-value="option.value" :data-label="option.label" /></div>',
           },
         },
       },
@@ -45,6 +45,9 @@ describe("ReasoningEffortPolicyFields", () => {
         .map((option) => option.attributes("data-value"));
 
     expect(optionValues("edit-group-reasoning-max-effort")).not.toContain(
+      "unset",
+    );
+    expect(optionValues("edit-group-reasoning-max-effort")).not.toContain(
       "none",
     );
     expect(optionValues("edit-group-reasoning-max-effort")).not.toContain(
@@ -52,10 +55,23 @@ describe("ReasoningEffortPolicyFields", () => {
     );
     expect(
       optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-from`),
+    ).toContain("unset");
+    expect(
+      wrapper
+        .get(
+          `#edit-group-reasoning-${mapping.pairs[0].id}-from [data-value="unset"]`,
+        )
+        .attributes("data-label"),
+    ).toBe("admin.groups.form.reasoningEffortFromUnset");
+    expect(
+      optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-from`),
     ).toContain("none");
     expect(
       optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-from`),
     ).not.toContain("deny");
+    expect(
+      optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-to`),
+    ).not.toContain("unset");
     expect(
       optionValues(`edit-group-reasoning-${mapping.pairs[0].id}-to`),
     ).not.toContain("none");

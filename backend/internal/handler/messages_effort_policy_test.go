@@ -38,6 +38,13 @@ func TestMessagesEffortPolicyBinding(t *testing.T) {
 			{name: "disabled explicit applies none", preference: `,"output_config":{"effort":"max"},"thinking":{"type":"disabled"}`, effort: "none", mappings: []service.ReasoningEffortMapping{{From: "none", To: "low"}}, want: "low"},
 			{name: "explicit adaptive retains policy", preference: `,"output_config":{"effort":"high"},"thinking":{"type":"adaptive"}`, effort: "high", ceiling: "medium", want: "medium"},
 			{name: "omitted retains model scope", preference: `,"thinking":{"type":"disabled"}`, effort: "none", mappings: []service.ReasoningEffortMapping{{From: "none", To: "low", Model: "gpt-6-sol", MatchType: "exact"}}, want: "none"},
+			{name: "omitted unset mapped", effort: "medium", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "low"}}, want: "low"},
+			{name: "omitted unset capped by ceiling", effort: "medium", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "xhigh"}}, ceiling: "low", want: "low"},
+			{name: "omitted unset denied by ceiling", effort: "medium", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "xhigh"}}, ceiling: "low", overLimit: service.ReasoningEffortOverLimitDeny, deny: true},
+			{name: "omitted unset wrong model leaves default uncapped", effort: "medium", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "low", Model: "gpt-6-sol", MatchType: "exact"}}, ceiling: "low", want: "medium"},
+			{name: "blank effort matches unset", preference: `,"output_config":{"effort":" "}`, effort: "medium", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "low"}}, want: "low"},
+			{name: "numeric effort does not match unset", preference: `,"output_config":{"effort":123}`, effort: "medium", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "low"}}, want: "medium"},
+			{name: "disabled thinking does not match unset", preference: `,"thinking":{"type":"disabled"}`, effort: "none", mappings: []service.ReasoningEffortMapping{{From: service.ReasoningEffortMappingUnset, To: "low"}}, want: "none"},
 		} {
 			t.Run(platform+"/"+test.name, func(t *testing.T) {
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
