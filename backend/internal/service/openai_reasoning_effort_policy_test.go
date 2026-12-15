@@ -740,6 +740,30 @@ func TestApplyReasoningEffortPolicyUnset(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "low", gjson.GetBytes(got, "reasoning.effort").String())
 	})
+
+	t.Run("does not overwrite GPT-6.3 persistent reasoning or let literal unset shadow disabled", func(t *testing.T) {
+		persistentBody := []byte(`{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","experimental":{"persistent":{"deadline":"24h"}}}}`)
+
+		got, changed, err := ApplyReasoningEffortPolicyWithPath(persistentBody, "", unsetToLow, "", ReasoningEffortPathResponses)
+		require.NoError(t, err)
+		require.False(t, changed)
+		require.JSONEq(t, string(persistentBody), string(got))
+
+		got, changed, err = ApplyReasoningEffortPolicyWithPath(persistentBody, "high", unsetToLow, ReasoningEffortOverLimitDowngrade, ReasoningEffortPathResponses)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.JSONEq(t, `{"model":"gpt-6.3-astra","reasoning":{"summary":"auto","effort":"high"}}`, string(got))
+
+		_, _, err = ApplyReasoningEffortPolicyWithPath(persistentBody, "high", unsetToLow, ReasoningEffortOverLimitDeny, ReasoningEffortPathResponses)
+		require.True(t, IsReasoningEffortPolicyDenied(err))
+		var overLimitErr *ReasoningEffortOverLimitError
+		require.ErrorAs(t, err, &overLimitErr)
+		require.Equal(t, "persistent", overLimitErr.Requested)
+
+		shadowed := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{"effort":"unset"}}]}`)
+		_, _, err = ApplyReasoningEffortPolicyWithPath(shadowed, "high", unsetToLow, ReasoningEffortOverLimitDeny, ReasoningEffortPathResponses)
+		require.True(t, IsReasoningEffortPolicyDenied(err))
+	})
 }
 
 func TestReasoningEffortMappingDeniedError(t *testing.T) {
