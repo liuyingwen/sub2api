@@ -99,6 +99,10 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			cleanPath = "index.html"
 		}
 
+		if serveNestedApp(c, s.distFS, s.fileServer, cleanPath) {
+			return
+		}
+
 		// For index.html or SPA routes, serve with injected settings
 		if cleanPath == "index.html" || !s.fileExists(cleanPath) {
 			s.serveIndexHTML(c)
@@ -118,12 +122,7 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 }
 
 func (s *FrontendServer) fileExists(path string) bool {
-	file, err := s.distFS.Open(path)
-	if err != nil {
-		return false
-	}
-	_ = file.Close()
-	return true
+	return isRegularFile(s.distFS, path)
 }
 
 // tryServeOverride checks if a local override file exists and serves it.
@@ -328,8 +327,11 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 			cleanPath = "index.html"
 		}
 
-		if file, err := distFS.Open(cleanPath); err == nil {
-			_ = file.Close()
+		if serveNestedApp(c, distFS, fileServer, cleanPath) {
+			return
+		}
+
+		if isRegularFile(distFS, cleanPath) {
 			// Try local override first
 			if tryServeOverrideFile(c, overrideDir, cleanPath) {
 				return
