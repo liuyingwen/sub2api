@@ -1,5 +1,5 @@
 <template>
-  <AppLayout>
+  <AppLayout hide-header-on-desktop>
     <div class="creator-layout">
       <!-- 顶部：功能切换 + API Key 选择 -->
       <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -278,7 +278,20 @@ onBeforeUnmount(() => {
 <style scoped>
 .creator-layout {
   @apply flex flex-col;
-  height: calc(100vh - 64px - 4rem);
+  height: calc(100vh - 64px - 2rem);
+}
+
+@media (min-width: 768px) {
+  .creator-layout {
+    height: calc(100vh - 64px - 3rem);
+  }
+}
+
+/* 桌面端不显示顶栏，只扣除 main 的上下内边距 */
+@media (min-width: 1024px) {
+  .creator-layout {
+    height: calc(100vh - 4rem);
+  }
 }
 
 .creator-tab {
