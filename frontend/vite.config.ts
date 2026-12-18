@@ -77,6 +77,35 @@ function injectPublicSettings(backendUrl: string): Plugin {
   }
 }
 
+// public/ 下以独立静态站点形式打包的子应用（与后端 internal/web/nested_app.go 保持一致）。
+// 开发服务器默认把目录路径交给 SPA 回退，这里改为返回子应用自己的 index.html。
+const NESTED_APP_PREFIXES = ['/creator/image/']
+
+function serveNestedApps(): Plugin {
+  return {
+    name: 'serve-nested-apps',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const [pathname, query = ''] = (req.url || '').split('?')
+        for (const prefix of NESTED_APP_PREFIXES) {
+          if (pathname === prefix.slice(0, -1)) {
+            res.statusCode = 301
+            res.setHeader('Location', prefix + (query ? `?${query}` : ''))
+            res.end()
+            return
+          }
+          if (pathname.startsWith(prefix) && (pathname.endsWith('/') || !/\.[^/]+$/.test(pathname))) {
+            const dir = pathname.endsWith('/') ? pathname : `${pathname}/`
+            req.url = `${dir}index.html${query ? `?${query}` : ''}`
+            break
+          }
+        }
+        next()
+      })
+    }
+  }
+}
+
 export default defineConfig(({ mode }) => {
   // 加载环境变量
   const env = loadEnv(mode, process.cwd(), '')
@@ -89,7 +118,8 @@ export default defineConfig(({ mode }) => {
       checker({
         vueTsc: true
       }),
-      injectPublicSettings(backendUrl)
+      injectPublicSettings(backendUrl),
+      serveNestedApps()
     ],
   resolve: {
     alias: {

@@ -1,0 +1,5 @@
+.gocache/
+.gopath/
+egress-panel
+.env
+data/

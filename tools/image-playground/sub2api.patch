@@ -1,0 +1,405 @@
+diff --git a/index.html b/index.html
+index f1ce05a..2264d27 100644
+--- a/index.html
++++ b/index.html
+@@ -10,7 +10,7 @@
+     <link rel="manifest" href="./manifest.webmanifest" />
+     <link rel="apple-touch-icon" href="./pwa-icon.svg" />
+     <link rel="icon" href="./pwa-icon.svg" type="image/svg+xml" />
+-    <title>GPT Image Playground</title>
++    <title>创作者平台</title>
+     <meta name="description" content="GPT Image Playground — 支持 GPT Image、Gemini（Nano Banana）、Grok 和 Seedream 的图片生成与编辑工具。提供 Web 与 Windows 端，支持多接口与自定义供应商、画板标注、遮罩编辑与 Agent 多轮对话，数据本地保存。" />
+     <link rel="canonical" href="https://gpt-image-playground.cooksleep.dev/" />
+     <link rel="alternate" hreflang="zh-CN" href="https://gpt-image-playground.cooksleep.dev/" />
+diff --git a/public/announcements.json b/public/announcements.json
+index 5a3ed72..fe51488 100644
+--- a/public/announcements.json
++++ b/public/announcements.json
+@@ -1,34 +1 @@
+-[
+-  {
+-    "id": "2026-11-seedream",
+-    "title": "支持 Gemini、Grok 和 Seedream 图像模型",
+-    "content": "新增 Google、xAI 和字节跳动供应商，可使用 Gemini（Nano Banana）、Grok Imagine 和 Seedream 5.5 生成和编辑图片。",
+-    "note": "在「设置 → API 配置 → 供应商类型」中选择 Google、xAI 或字节跳动\nOpenAI 兼容接口填写对应模型 ID 也可使用",
+-    "media": { "type": "html", "src": "announcements/models-intro-3.html", "aspectRatio": "2/1" },
+-    "locales": {
+-      "en": {
+-        "title": "Gemini, Grok, and Seedream image models",
+-        "content": "Added Google, xAI, and ByteDance providers for generating and editing images with Gemini (Nano Banana), Grok Imagine, and Seedream 5.5.",
+-        "note": "Choose Google, xAI, or ByteDance under “Settings → API configuration → Provider type”\nYou can also enter their model IDs with an OpenAI-compatible API"
+-      }
+-    }
+-  },
+-  {
+-    "id": "2026-10-desktop-client",
+-    "title": "推荐使用全新的客户端",
+-    "content": "Windows 桌面客户端现已推出。",
+-    "note": "网页版会继续维护\n在「设置 → 数据管理」导出备份，即可导入客户端",
+-    "when": { "platform": "web", "os": "windows" },
+-    "media": { "type": "html", "src": "announcements/client-intro.html", "aspectRatio": "2/1" },
+-    "action": { "label": "下载客户端", "url": "https://github.com/CookSleep/gpt_image_playground/releases/latest" },
+-    "locales": {
+-      "en": {
+-        "title": "Try the new desktop client",
+-        "content": "The Windows desktop client is now available.",
+-        "note": "The web app will continue to be maintained\nExport a backup in “Settings → Data management” to import it into the desktop client",
+-        "actionLabel": "Download client",
+-        "mediaSrc": "announcements/client-intro.en.html"
+-      }
+-    }
+-  }
+-]
++[]
+diff --git a/src/App.tsx b/src/App.tsx
+index 3142314..ed410ad 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -4,6 +4,7 @@ import { initStore, setPresetImportedSettings, syncCloudData, useStore } from '.
+ import { isPresetConfigOnlyEnabled } from './lib/presetConfig'
+ import { hasSyncContentSelected, validateSyncConnectionConfig } from './lib/syncConfig'
+ import { clearUrlSettingParams, hasUrlSettingParams } from './lib/urlSettings'
++import { applySub2apiAgentConfig, readSub2apiBridgeParams, readSub2apiCreatorConfig } from './lib/sub2apiBridge'
+ import { createDefaultDeploymentProfile, hasDefaultPresetConfig } from './providers/profileConfig'
+ import { getCustomProviderConfigUrl, hasEmbeddedDefaultConfig, loadCustomProviderSettingsFromUrl, loadEmbeddedDefaultConfig } from './lib/customProviderConfigUrl'
+ import { createErrorDialog } from './lib/errorDialog'
+@@ -14,7 +15,7 @@ import { useAppFonts } from './hooks/useAppFonts'
+ import { useColorMode } from './hooks/useColorMode'
+ import { useLanguageSetting } from './hooks/useLanguageSetting'
+ import { useCloseConfirm } from './hooks/useCloseConfirm'
+-import { promptImportLink, useImportLinks } from './hooks/useImportLinks'
++import { afterImportLinks, promptImportLink, useImportLinks } from './hooks/useImportLinks'
+ import { useAutoUpdateCheck } from './hooks/useReleaseUpdates'
+ import { useSaveLocationPrompt } from './hooks/useSaveLocationPrompt'
+ import { usePrivacyModeShortcut } from './hooks/usePrivacyMode'
+@@ -35,7 +36,6 @@ import MaskEditorModal from './components/MaskEditorModal'
+ import SketchBoardModal from './components/SketchBoardModal'
+ import TitleBar from './components/TitleBar'
+ import ImageContextMenu from './components/ImageContextMenu'
+-import SupportPromptModal from './components/SupportPromptModal'
+ import AnnouncementModal from './components/AnnouncementModal'
+ import { preloadMarkdownRenderer } from './components/MarkdownRenderer'
+ import { getSkillLabel } from './components/settings/SkillSettingsSection'
+@@ -175,8 +175,10 @@ export default function App() {
+ 
+     // 链接中的设置参数先取出留待确认，再立即从地址栏清除，避免刷新后再次提示或密钥留在地址栏
+     const searchParams = new URLSearchParams(window.location.search)
+-    const importParams = hasUrlSettingParams(searchParams) ? new URLSearchParams(searchParams) : null
+-    if (importParams) {
++    const urlImportParams = hasUrlSettingParams(searchParams) ? new URLSearchParams(searchParams) : null
++    // sub2api 嵌入时以父窗口提供的 Key 为准
++    const importParams = readSub2apiBridgeParams() ?? urlImportParams
++    if (urlImportParams) {
+       clearUrlSettingParams(searchParams)
+       const nextSearch = searchParams.toString()
+       window.history.replaceState(null, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`)
+@@ -214,6 +216,8 @@ export default function App() {
+       .then(() => {
+         if (importParams) {
+           promptImportLink(importParams, true)
++          const sub2apiConfig = readSub2apiCreatorConfig()
++          if (sub2apiConfig) afterImportLinks(() => applySub2apiAgentConfig(sub2apiConfig))
+           return
+         }
+         const state = useStore.getState()
+@@ -272,7 +276,6 @@ export default function App() {
+       <UpdateModal />
+       <DataProgressDialog />
+       <ConfirmDialog />
+-      <SupportPromptModal />
+       {/* 等启动时的任务加载和预置配置导入完成，再按图片数量等条件筛选公告 */}
+       <AnnouncementModal ready={startupImportDone} />
+       <FavoriteCollectionPickerModal />
+diff --git a/src/components/Header.tsx b/src/components/Header.tsx
+index 20197ca..bffa027 100644
+--- a/src/components/Header.tsx
++++ b/src/components/Header.tsx
+@@ -208,6 +208,9 @@ export default function Header() {
+                   </a>
+                 </>
+               ) : (
++                import.meta.env.VITE_SUB2API_EMBED === 'true' ? (
++                  <span className="text-[17px] sm:text-lg font-bold tracking-tight text-fg">{t('common.appName')}</span>
++                ) : (
+                 <a
+                   href="https://github.com/CookSleep/gpt_image_playground"
+                   target="_blank"
+@@ -216,6 +219,7 @@ export default function Header() {
+                 >
+                   {t('common.appName')}
+                 </a>
++                )
+               )}
+               {/* 透明伪元素把点击区域扩大到 32px 以上，外观不变 */}
+               {hasUpdate && latestRelease && (
+diff --git a/src/components/settings/AgentSettingsTab.tsx b/src/components/settings/AgentSettingsTab.tsx
+index a70a66d..9481024 100644
+--- a/src/components/settings/AgentSettingsTab.tsx
++++ b/src/components/settings/AgentSettingsTab.tsx
+@@ -10,7 +10,8 @@ import { isApiProxyAvailable, isApiProxyLocked, readClientDevProxyConfig } from
+ import { getPresetProfileIds, isPresetConfigOnlyEnabled, isPresetAgentFieldLocked } from '../../lib/presetConfig'
+ import { getApiProfileDisplayName } from '../../lib/profileDisplay'
+ import { getApiProviderDisplayLabel } from '../../lib/providerDisplay'
+-import { DEFAULT_RESPONSES_MODEL, isAgentTextApiProfile } from '../../providers/profileConfig'
++import { DEFAULT_RESPONSES_MODEL, getCustomProviderDefinition, isAgentTextApiProfile, splitModelList } from '../../providers/profileConfig'
++import { getAgentTextModelUnsupportedReason } from '../../lib/modelSupportHelpers'
+ import { findProviderAdapter } from '../../providers/registry'
+ import { resolveAgentProfile } from '../../store/settingsSchema'
+ import { BoundedNumberInput } from '../BoundedNumberInput'
+@@ -58,6 +59,19 @@ export default function AgentSettingsTab({
+     label: `${getApiProfileDisplayName(profile)} · ${getApiProviderDisplayLabel(draft, profile.provider)} · ${getEffectiveTextModel(profile, draft.agentApiConfigMode)}`,
+     value: profile.id,
+   }))
++  // 所选文本配置里可作 Agent 文本模型的模型，多于一个时可在此切换
++  const agentTextModelOptions = selectedAgentTextProfile
++    ? splitModelList(selectedAgentTextProfile.model)
++      .filter((model) => !getAgentTextModelUnsupportedReason(selectedAgentTextProfile, model, draft.agentApiConfigMode, getCustomProviderDefinition(draft, selectedAgentTextProfile.provider)))
++      .map((model) => ({ label: model, value: model }))
++    : []
++  const selectAgentTextModel = (model: string) => {
++    if (!selectedAgentTextProfile) return
++    commitSettings({
++      ...draft,
++      profiles: draft.profiles.map((profile) => profile.id === selectedAgentTextProfile.id ? { ...profile, selectedModel: model } : profile),
++    })
++  }
+   const agentImageProfileOptions = agentProfiles.map((profile) => ({
+     label: `${getApiProfileDisplayName(profile)} · ${getApiProviderDisplayLabel(draft, profile.provider)} · ${getEffectiveImageModel(profile)}`,
+     value: profile.id,
+@@ -150,6 +164,25 @@ export default function AgentSettingsTab({
+               : t('agentSettingsTab.forChatAndToolCallsRequiresA')}
+           />
+ 
++          {selectedAgentTextProfile && agentTextModelOptions.length > 1 && (
++            <SettingRow
++              label={t('agentSettingsTab.textModel')}
++              control={(
++                <div className={SETTING_SELECT_WRAPPER_CLASS}>
++                  <Select
++                    fitOptions
++                    value={getEffectiveTextModel(selectedAgentTextProfile, draft.agentApiConfigMode)}
++                    onChange={(value) => selectAgentTextModel(String(value))}
++                    options={agentTextModelOptions}
++                    showValueTooltips
++                    className={SETTING_SELECT_SM_CLASS}
++                  />
++                </div>
++              )}
++              description={t('agentSettingsTab.textModelDescription')}
++            />
++          )}
++
+           {draft.agentApiConfigMode === 'hybrid' && (
+             <SettingRow
+               label={t('agentSettingsTab.imageModelApiConfiguration')}
+diff --git a/src/hooks/useImportLinks.ts b/src/hooks/useImportLinks.ts
+index 499e0d5..97fc08a 100644
+--- a/src/hooks/useImportLinks.ts
++++ b/src/hooks/useImportLinks.ts
+@@ -27,6 +27,11 @@ export async function applyUrlSettings(baseSettings: Partial<AppSettings>, searc
+ }
+ 
+ let promptQueue = Promise.resolve()
++
++/** 在已排队的导入链接处理完后执行 */
++export function afterImportLinks(task: () => void | Promise<void>) {
++  promptQueue = promptQueue.then(task).catch((err) => console.error(err))
++}
+ // 冷启动的 deep link 只读取一次，StrictMode 下 effect 会执行两次
+ let launchLinkChecked = false
+ 
+diff --git a/src/lib/sub2apiBridge.ts b/src/lib/sub2apiBridge.ts
+new file mode 100644
+index 0000000..946fd0b
+--- /dev/null
++++ b/src/lib/sub2apiBridge.ts
+@@ -0,0 +1,127 @@
++/**
++ * sub2api 嵌入桥接：页面被 sub2api「创作者平台」以同源 iframe 嵌入时，
++ * 从父窗口读取当前用户选中的 API Key 和网关地址，转换为导入链接参数。
++ * 参数只在内存中传递，不进入地址栏或服务端日志。
++ */
++import type { AppSettings } from '../types'
++import { useStore } from '../store'
++import { normalizeApiProfile } from '../providers/profileConfig'
++import { getCustomProviderIds } from '../providers/customProviderSchema'
++
++/** Agent 的文本模型配置：走网关的 Responses API，模型为 Key 所在分组的文本模型 */
++export interface Sub2apiAgentConfig {
++  apiKey: string
++  profileName?: string
++  models: string[]
++}
++
++export interface Sub2apiCreatorConfig {
++  apiUrl: string
++  apiKey: string
++  profileName?: string
++  provider?: string
++  apiMode?: string
++  model?: string
++  agent?: Sub2apiAgentConfig
++}
++
++export const SUB2API_PROFILE_ID = 'sub2api-creator'
++export const SUB2API_AGENT_PROFILE_ID = 'sub2api-creator-agent'
++
++function readAgentConfig(raw: unknown): Sub2apiAgentConfig | undefined {
++  if (!raw || typeof raw !== 'object') return undefined
++  const agent = raw as Record<string, unknown>
++  if (typeof agent.apiKey !== 'string' || !agent.apiKey.trim() || !Array.isArray(agent.models)) return undefined
++  const models = agent.models.filter((model): model is string => typeof model === 'string' && !!model.trim()).map((model) => model.trim())
++  if (!models.length) return undefined
++  return {
++    apiKey: agent.apiKey.trim(),
++    profileName: typeof agent.profileName === 'string' ? agent.profileName : undefined,
++    models,
++  }
++}
++
++export function readSub2apiCreatorConfig(): Sub2apiCreatorConfig | null {
++  try {
++    if (window.parent === window) return null
++    const raw = (window.parent as unknown as { __SUB2API_CREATOR__?: unknown }).__SUB2API_CREATOR__
++    if (!raw || typeof raw !== 'object') return null
++    const cfg = raw as Record<string, unknown>
++    if (typeof cfg.apiKey !== 'string' || !cfg.apiKey.trim()) return null
++    if (typeof cfg.apiUrl !== 'string' || !cfg.apiUrl.trim()) return null
++    return {
++      apiUrl: cfg.apiUrl.trim(),
++      apiKey: cfg.apiKey.trim(),
++      profileName: typeof cfg.profileName === 'string' ? cfg.profileName : undefined,
++      provider: typeof cfg.provider === 'string' ? cfg.provider : undefined,
++      apiMode: typeof cfg.apiMode === 'string' ? cfg.apiMode : undefined,
++      model: typeof cfg.model === 'string' ? cfg.model : undefined,
++      agent: readAgentConfig(cfg.agent),
++    }
++  } catch {
++    // 跨域父窗口访问会抛错，视为未嵌入
++    return null
++  }
++}
++
++export function readSub2apiBridgeParams(): URLSearchParams | null {
++  const cfg = readSub2apiCreatorConfig()
++  if (!cfg) return null
++  const params = new URLSearchParams({
++    profileId: SUB2API_PROFILE_ID,
++    provider: cfg.provider || 'new-api',
++    apiUrl: cfg.apiUrl,
++    apiKey: cfg.apiKey,
++    profileName: cfg.profileName || 'sub2api',
++  })
++  if (cfg.apiMode) params.set('apiMode', cfg.apiMode)
++  if (cfg.model) params.set('model', cfg.model)
++  return params
++}
++
++/**
++ * 写入 Agent 配置（在生图配置导入之后调用）：文本模型用一个 Responses API 配置，
++ * 图像沿用生图配置，Agent 设为「混合」模式。上次选中的文本模型仍可用时保留。
++ * 没有可用的文本模型时移除此前写入的 Agent 配置。
++ */
++export function applySub2apiAgentConfig(cfg: Sub2apiCreatorConfig) {
++  const state = useStore.getState()
++  const settings = state.settings
++  const others = settings.profiles.filter((profile) => profile.id !== SUB2API_AGENT_PROFILE_ID)
++  const hasImageProfile = settings.profiles.some((profile) => profile.id === SUB2API_PROFILE_ID)
++  const usesOurAgent = settings.agentTextProfileId === SUB2API_AGENT_PROFILE_ID
++
++  if (!cfg.agent || !hasImageProfile) {
++    if (others.length === settings.profiles.length) return
++    const next: Partial<AppSettings> = { profiles: others }
++    if (usesOurAgent) Object.assign(next, { agentApiConfigMode: 'off', agentTextProfileId: null })
++    state.setSettings(next)
++    return
++  }
++
++  const previous = settings.profiles.find((profile) => profile.id === SUB2API_AGENT_PROFILE_ID)
++  const selectedModel = previous?.selectedModel && cfg.agent.models.includes(previous.selectedModel)
++    ? previous.selectedModel
++    : undefined
++  const { customProviderIds, nativeTransparentProviderIds } = getCustomProviderIds(settings.customProviders)
++  const agentProfile = normalizeApiProfile({
++    ...previous,
++    id: SUB2API_AGENT_PROFILE_ID,
++    name: cfg.agent.profileName || 'sub2api Agent',
++    provider: 'new-api',
++    baseUrl: cfg.apiUrl,
++    apiKey: cfg.agent.apiKey,
++    apiMode: 'responses',
++    model: cfg.agent.models.join(', '),
++    selectedModel,
++    // 只给 Agent 用，不出现在画廊的模型列表里
++    showInModelList: false,
++  }, undefined, customProviderIds, nativeTransparentProviderIds)
++
++  state.setSettings({
++    profiles: [...others, agentProfile],
++    agentApiConfigMode: 'hybrid',
++    agentTextProfileId: SUB2API_AGENT_PROFILE_ID,
++    agentImageProfileId: SUB2API_PROFILE_ID,
++  })
++}
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+index 217bf94..d6154f5 100644
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -127,7 +127,9 @@
+     "someOptionsAreLockedByTheDeployment": "Some options are locked by the deployment.",
+     "textModelApiConfiguration": "Text model API configuration",
+     "useSeparateApiConfigurations": "Use separate API configurations",
+-    "webSearch": "Web search"
++    "webSearch": "Web search",
++    "textModel": "Text model",
++    "textModelDescription": "The model the Agent chats and calls tools with"
+   },
+   "agentWorkspace": {
+     "createChat": "Create chat",
+@@ -446,7 +448,7 @@
+     "all": "All",
+     "apiEndpoint": "API endpoint",
+     "apiProxy": "API proxy",
+-    "appName": "GPT Image Playground",
++    "appName": "Creator Platform",
+     "aspectRatio": "Aspect ratio",
+     "authorHandle": "@CookSleep",
+     "auto": "Auto",
+diff --git a/src/locales/zh-CN/translation.json b/src/locales/zh-CN/translation.json
+index 80bd00b..d490984 100644
+--- a/src/locales/zh-CN/translation.json
++++ b/src/locales/zh-CN/translation.json
+@@ -123,7 +123,9 @@
+     "someOptionsAreLockedByTheDeployment": "部分选项由部署配置锁定。",
+     "textModelApiConfiguration": "文本模型 API 配置",
+     "useSeparateApiConfigurations": "使用独立的 API 配置",
+-    "webSearch": "网络搜索"
++    "webSearch": "网络搜索",
++    "textModel": "文本模型",
++    "textModelDescription": "Agent 对话和调用工具使用的模型"
+   },
+   "agentWorkspace": {
+     "createChat": "创建对话",
+@@ -436,7 +438,7 @@
+     "all": "全部",
+     "apiEndpoint": "API 接口",
+     "apiProxy": "API 代理",
+-    "appName": "GPT Image Playground",
++    "appName": "创作者平台",
+     "aspectRatio": "比例",
+     "authorHandle": "@CookSleep",
+     "auto": "自动",
+diff --git a/src/main.tsx b/src/main.tsx
+index 194f7cc..0b29fc1 100644
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -35,7 +35,8 @@ if (isTauri) {
+ 
+ // 客户端不注册 Service Worker，避免缓存与客户端版本更新冲突
+ if (!isTauri && 'serviceWorker' in navigator) {
+-  if (import.meta.env.PROD) {
++  // sub2api 嵌入版不注册 Service Worker，避免缓存与 sub2api 版本更新冲突
++  if (import.meta.env.PROD && import.meta.env.VITE_SUB2API_EMBED !== 'true') {
+     window.addEventListener('load', () => {
+       navigator.serviceWorker.register(`${getAppBase()}sw.js`).catch((error) => {
+         console.error('Service worker registration failed:', error)

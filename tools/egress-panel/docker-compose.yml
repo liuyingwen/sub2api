@@ -1,0 +1,58 @@
+services:
+  xray:
+    image: teddysun/xray@sha256:b3e117b834878d1e12f91e7b16270db104c2f0e5f0effbc0ece9088c473b5393
+    entrypoint: ["/usr/bin/xray"]
+    command: ["run", "-c", "/etc/xray/config.json"]
+    restart: unless-stopped
+    mem_limit: 384m
+    volumes:
+      - ./data/xray:/etc/xray
+    networks:
+      sub2api:
+        aliases:
+          - xray
+    depends_on:
+      panel:
+        condition: service_started
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  panel:
+    image: egress-panel:local
+    restart: unless-stopped
+    mem_limit: 192m
+    env_file:
+      - .env
+    environment:
+      SUB2API_URL: http://sub2api:8080
+      XRAY_API: xray:10085
+      XRAY_API_PORT: "10085"
+      XRAY_BIN: /usr/bin/xray
+      XRAY_CONFIG: /data/xray/config.json
+      STATE_FILE: /data/state.json
+      LISTEN_ADDR: ":18080"
+      INBOUND_BIND: "0.0.0.0"
+      SUB2API_PROXY_HOST: "xray"
+      PORT_BASE: "21001"
+      PORT_LIMIT: "500"
+      HEALTH_INTERVAL: "30m"
+      PROBE_TIMEOUT: "15s"
+    ports:
+      - "127.0.0.1:18080:18080"
+    volumes:
+      - ./data:/data
+    networks:
+      sub2api:
+        aliases:
+          - egress-panel
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  sub2api:
+    external: true
+    name: deploy_sub2api-network

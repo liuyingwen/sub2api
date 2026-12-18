@@ -74,6 +74,7 @@ type Config struct {
 	Log                     LogConfig                     `mapstructure:"log"`
 	CORS                    CORSConfig                    `mapstructure:"cors"`
 	MCP                     MCPConfig                     `mapstructure:"mcp"`
+	EgressPanel             EgressPanelConfig             `mapstructure:"egress_panel"`
 	Security                SecurityConfig                `mapstructure:"security"`
 	Billing                 BillingConfig                 `mapstructure:"billing"`
 	Turnstile               TurnstileConfig               `mapstructure:"turnstile"`
@@ -198,6 +199,38 @@ func (c *Config) UsesSharedSimpleModePool() bool {
 
 func (c *Config) SimpleModeGroupIsolationEnabled() bool {
 	return c != nil && c.RunMode == RunModeSimple && c.SimpleMode.GroupIsolation
+}
+
+// EgressPanelConfig 指向独立部署的出口管理面板（egress-panel）。面板自身没有鉴权，
+// 只监听内网；sub2api 以管理员身份校验后把 /api/v1/egress-panel/ 反向代理过去。
+type EgressPanelConfig struct {
+	URL string `mapstructure:"url"`
+}
+
+// Enabled 表示是否配置了面板地址。
+func (c EgressPanelConfig) Enabled() bool { return strings.TrimSpace(c.URL) != "" }
+
+// Validate 只接受 http(s) 绝对地址，不带路径以外的部分；规范化为不带结尾斜杠的形式。
+func (c *EgressPanelConfig) Validate() error {
+	raw := strings.TrimSpace(c.URL)
+	if raw == "" {
+		c.URL = ""
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("egress_panel.url invalid: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("egress_panel.url must be an absolute http(s) URL")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("egress_panel.url must not include userinfo, query, or fragment")
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = ""
+	c.URL = u.String()
+	return nil
 }
 
 // MCPConfig fixes the public resource URL used by OAuth discovery and tokens.
@@ -2287,6 +2320,8 @@ func setDefaults() {
 	viper.SetDefault("cors.allowed_origins", []string{})
 	viper.SetDefault("cors.allow_credentials", true)
 	viper.SetDefault("mcp.public_url", "")
+	// 出口管理面板（egress-panel）的内网地址；为空时不启用管理员菜单里的出口管理
+	viper.SetDefault("egress_panel.url", "")
 
 	// WebAuthn / Passkeys are opt-in because every deployment must explicitly
 	// declare its relying-party domain and trusted browser origins.
@@ -3090,6 +3125,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("gemini.oauth.client_id and gemini.oauth.client_secret must be both set or both empty")
 	}
 
+	if err := c.EgressPanel.Validate(); err != nil {
+		return err
+	}
 	if err := c.MCP.Validate(); err != nil {
 		return err
 	}

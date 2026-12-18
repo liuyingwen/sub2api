@@ -216,6 +216,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/creator',
+    name: 'Creator',
+    component: () => import('@/views/user/CreatorView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Creator Platform',
+      titleKey: 'creator.title',
+      descriptionKey: 'creator.description'
+    }
+  },
+  {
     path: '/batch-image',
     name: 'BatchImageGuide',
     alias: '/docs/batch-image',
@@ -582,6 +594,18 @@ const routes: RouteRecordRaw[] = [
       title: 'Proxy Management',
       titleKey: 'admin.proxies.title',
       descriptionKey: 'admin.proxies.description'
+    }
+  },
+  {
+    path: '/admin/egress-panel',
+    name: 'AdminEgressPanel',
+    component: () => import('@/views/admin/EgressPanelView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Egress Management',
+      titleKey: 'admin.egressPanel.title',
+      descriptionKey: 'admin.egressPanel.description'
     }
   },
   {
