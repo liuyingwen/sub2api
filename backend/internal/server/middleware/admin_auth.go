@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/egresspanel"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -45,6 +46,15 @@ func adminAuth(
 				c.Next()
 				return
 			}
+		}
+
+		// 出口管理面板回调：只认 egresspanel 签发的短时委托令牌，且只放行面板需要的几个接口
+		if token := c.GetHeader(egresspanel.DelegationHeader); token != "" {
+			if !validateEgressPanelDelegation(c, token, userService) {
+				return
+			}
+			c.Next()
+			return
 		}
 
 		// 检查 x-api-key header（Admin API Key 认证）
@@ -279,4 +289,36 @@ func recordAdminKeyRequest(c *gin.Context, audit *service.AuditLogService, item 
 		entry.Extra["denial_reason"] = reason
 	}
 	audit.Record(entry)
+}
+
+// validateEgressPanelDelegation 校验出口管理面板带回的委托令牌（见 egresspanel/delegation.go）。
+// 令牌不做会话绑定，所以额外限制可访问的接口，并每次查库确认签发者仍是有效管理员。
+func validateEgressPanelDelegation(c *gin.Context, token string, userService *service.UserService) bool {
+	if !egresspanel.DelegationRouteAllowed(c.Request.Method, c.FullPath()) {
+		AbortWithError(c, 403, "FORBIDDEN", "Delegation token is not allowed for this endpoint")
+		return false
+	}
+	userID, err := egresspanel.VerifyDelegation(token, time.Now())
+	if err != nil {
+		if errors.Is(err, egresspanel.ErrDelegationExpired) {
+			AbortWithError(c, 401, "TOKEN_EXPIRED", "Delegation token has expired")
+			return false
+		}
+		AbortWithError(c, 401, "INVALID_TOKEN", "Invalid delegation token")
+		return false
+	}
+	if userService == nil {
+		AbortWithError(c, 401, "INVALID_TOKEN", "Invalid delegation token")
+		return false
+	}
+	user, err := userService.GetByID(c.Request.Context(), userID)
+	if err != nil || user == nil || !user.IsActive() || !user.IsAdmin() {
+		AbortWithError(c, 401, "INVALID_TOKEN", "Invalid delegation token")
+		return false
+	}
+	c.Set(string(ContextKeyUser), AuthSubject{UserID: user.ID, Concurrency: user.Concurrency})
+	c.Set(string(ContextKeyUserRole), user.Role)
+	c.Set(ContextKeyAuthEmail, user.Email)
+	c.Set("auth_method", egresspanel.AuthMethodDelegation)
+	return true
 }

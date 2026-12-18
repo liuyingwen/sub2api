@@ -597,6 +597,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/egress-panel',
+    name: 'AdminEgressPanel',
+    component: () => import('@/views/admin/EgressPanelView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Egress Management',
+      titleKey: 'admin.egressPanel.title',
+      descriptionKey: 'admin.egressPanel.description'
+    }
+  },
+  {
     path: '/admin/redeem',
     name: 'AdminRedeem',
     component: () => import('@/views/admin/RedeemView.vue'),
