@@ -104,28 +104,57 @@ ${svg}
 }
 
 /**
+ * Reads the active page's CSP nonce from the host document's script tags.
+ * Browsers clear the DOM `nonce` attribute after parsing, so the IDL property
+ * `HTMLScriptElement.nonce` must be checked first.
+ */
+export function getDocumentCspNonce(): string {
+  if (typeof document === 'undefined') return ''
+  const scripts = document.querySelectorAll('script')
+  for (const script of scripts) {
+    const nonce = (script as HTMLScriptElement).nonce || script.getAttribute('nonce') || ''
+    if (nonce) return nonce
+  }
+  return ''
+}
+
+/**
  * Prepares an HTML document for isolated offline sandbox iframe rendering.
  * Keeps inline <script> animations intact (for requestAnimationFrame / SVG DOM
  * rigs) while stripping external <script src=...>, meta refresh, and injecting
  * a strict no-network CSP. Must be paired with <iframe sandbox="allow-scripts">
  * (without allow-same-origin) so the frame runs in an opaque null origin.
+ *
+ * When the host page carries a nonce-based HTTP `script-src` CSP header (which
+ * `<iframe srcdoc>` inherits per CSP3), propagates the document's nonce onto
+ * inline `<script>` tags so generated JS animations can execute offline.
  */
-export function buildSandboxPreviewSrcdoc(html: string): string {
+export function buildSandboxPreviewSrcdoc(html: string, cspNonce?: string): string {
   if (!html) return ''
   const stripped = html
     .replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<script\b[^>]*\bsrc\s*=[^>]*\/?>/gi, '')
     .replace(/<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
     .replace(/<meta[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi, '')
 
+  const rawNonce = (cspNonce ?? getDocumentCspNonce()).trim()
+  const safeNonce = rawNonce.replace(/[^A-Za-z0-9+/=_-]/g, '')
+  const withNonce = safeNonce
+    ? stripped.replace(/<script\b([^>]*)>/gi, (_full, attrs: string) => {
+        const cleanedAttrs = attrs.replace(/\s+nonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        return `<script${cleanedAttrs} nonce="${safeNonce}">`
+      })
+    : stripped
+
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${OFFLINE_SANDBOX_CSP}">`
 
-  if (/<head\b[^>]*>/i.test(stripped)) {
-    return stripped.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${cspMeta}`)
+  if (/<head\b[^>]*>/i.test(withNonce)) {
+    return withNonce.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}\n${cspMeta}`)
   }
-  if (/<html\b[^>]*>/i.test(stripped)) {
-    return stripped.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}\n<head>${cspMeta}</head>`)
+  if (/<html\b[^>]*>/i.test(withNonce)) {
+    return withNonce.replace(/<html\b[^>]*>/i, (htmlTag) => `${htmlTag}\n<head>${cspMeta}</head>`)
   }
-  return `<!DOCTYPE html><html><head><meta charset="UTF-8">${cspMeta}</head><body>${stripped}</body></html>`
+  return `<!DOCTYPE html><html><head><meta charset="UTF-8">${cspMeta}</head><body>${withNonce}</body></html>`
 }
 
 export function createBatchRunId(now: Date = new Date()): string {

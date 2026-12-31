@@ -41,7 +41,7 @@ describe('accountBatchTestUtils', () => {
   it('preserves inline animation scripts while blocking external scripts and network via CSP', () => {
     const raw =
       '<!DOCTYPE html><html><head><title>Pelican</title><script src="https://evil.example/a.js"></script></head><body><svg></svg><script>requestAnimationFrame(() => {})</script></body></html>'
-    const safe = buildSandboxPreviewSrcdoc(raw)
+    const safe = buildSandboxPreviewSrcdoc(raw, '')
     expect(safe).not.toContain('evil.example')
     expect(safe).toContain('requestAnimationFrame')
     expect(safe).toContain('Content-Security-Policy')
@@ -49,6 +49,16 @@ describe('accountBatchTestUtils', () => {
     expect(safe).toContain("script-src 'unsafe-inline'")
     expect(safe).toContain("style-src 'unsafe-inline'")
     expect(safe).toContain('<svg></svg>')
+  })
+
+  it('propagates the parent document CSP nonce onto inline scripts for srcdoc inheritance', () => {
+    const raw =
+      '<!DOCTYPE html><html><head><script src="https://evil.example/a.js"></script></head><body><svg></svg><script nonce="fake">requestAnimationFrame(() => {})</script></body></html>'
+    const safe = buildSandboxPreviewSrcdoc(raw, '3rxfx4AF+n0jzBlTAxoV6Q==')
+    expect(safe).not.toContain('evil.example')
+    expect(safe).not.toContain('nonce="fake"')
+    expect(safe).toContain('<script nonce="3rxfx4AF+n0jzBlTAxoV6Q==">requestAnimationFrame(() => {})</script>')
+    expect(safe).toContain("default-src 'none'")
   })
 
   it('filters gallery items by status, platform, and search keyword', () => {
