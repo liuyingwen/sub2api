@@ -430,11 +430,13 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 	}
 
 	// 构建请求体
+	maxOutputTokens := accountTestMaxTokensFromCtx(ctx)
+	reasoningEffort := accountTestReasoningEffortFromCtx(ctx)
 	var requestBody []byte
 	if shouldUseAntigravityGeminiTestRequest(modelID, mappedModel) {
-		requestBody, err = s.buildGeminiTestRequestWithPrompt(projectID, mappedModel, prompt)
+		requestBody, err = s.buildGeminiTestRequestWithOptions(projectID, mappedModel, prompt, maxOutputTokens, reasoningEffort)
 	} else {
-		requestBody, err = s.buildClaudeTestRequest(projectID, mappedModel, prompt)
+		requestBody, err = s.buildClaudeTestRequestWithOptions(projectID, mappedModel, prompt, maxOutputTokens, reasoningEffort)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("构建请求失败: %w", err)
@@ -447,6 +449,11 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 	}
 
 	// 复用 antigravityRetryLoop：完整的重试 / credits overages / 智能重试
+	// 纯只读探测时不传 accountRepo，避免写回模型限流状态。
+	retryAccountRepo := s.accountRepo
+	if isAccountTestReadOnly(ctx) {
+		retryAccountRepo = nil
+	}
 	prefix := fmt.Sprintf("[antigravity-Test] account=%d(%s)", account.ID, account.Name)
 	p := antigravityRetryLoopParams{
 		ctx:            ctx,
@@ -459,7 +466,7 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 		c:              nil, // 无 gin.Context → 跳过 ops 追踪
 		httpUpstream:   s.httpUpstream,
 		settingService: s.settingService,
-		accountRepo:    s.accountRepo,
+		accountRepo:    retryAccountRepo,
 		requestedModel: modelID,
 		handleError:    testConnectionHandleError,
 	}
@@ -479,7 +486,11 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 	}
 	defer func() { _ = result.resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(io.LimitReader(result.resp.Body, s.upstreamErrorBodyReadLimit()))
+	readLimit := s.upstreamErrorBodyReadLimit()
+	if (maxOutputTokens > 0 || strings.TrimSpace(prompt) != "") && readLimit < 4<<20 {
+		readLimit = 4 << 20
+	}
+	respBody, err := io.ReadAll(io.LimitReader(result.resp.Body, readLimit))
 	if err != nil {
 		return nil, fmt.Errorf("读取响应失败: %w", err)
 	}
@@ -508,6 +519,10 @@ func testConnectionHandleError(
 // buildGeminiTestRequestWithPrompt 构建 Gemini 格式测试请求
 // 文本模型使用最小 token 消耗：输入 "." + maxOutputTokens: 1；图片模型使用图片生成配置
 func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, model, prompt string) ([]byte, error) {
+	return s.buildGeminiTestRequestWithOptions(projectID, model, prompt, 0, "")
+}
+
+func (s *AntigravityGatewayService) buildGeminiTestRequestWithOptions(projectID, model, prompt string, maxTokens int, reasoningEffort string) ([]byte, error) {
 	if isImageGenerationModel(model) {
 		imagePrompt := strings.TrimSpace(prompt)
 		if imagePrompt == "" {
@@ -538,6 +553,16 @@ func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, 
 		return s.wrapV1InternalRequest(projectID, model, payloadBytes)
 	}
 
+	resolvedMaxTokens := normalizeAccountTestMaxTokens(maxTokens)
+	if resolvedMaxTokens <= 0 {
+		resolvedMaxTokens = antigravityTestMaxOutputTokens
+	}
+	genCfg := map[string]any{
+		"maxOutputTokens": resolvedMaxTokens,
+	}
+	if thinkingCfg := buildGeminiTestThinkingConfig(model, reasoningEffort); thinkingCfg != nil {
+		genCfg["thinkingConfig"] = thinkingCfg
+	}
 	payload := map[string]any{
 		"contents": []map[string]any{
 			{
@@ -553,9 +578,7 @@ func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, 
 				{"text": antigravity.GetDefaultIdentityPatch()},
 			},
 		},
-		"generationConfig": map[string]any{
-			"maxOutputTokens": antigravityTestMaxOutputTokens,
-		},
+		"generationConfig": genCfg,
 		"toolConfig": map[string]any{
 			"functionCallingConfig": map[string]any{
 				"mode": "VALIDATED",
@@ -569,9 +592,17 @@ func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, 
 // buildClaudeTestRequest 构建 Claude 格式测试请求并转换为 Gemini 格式
 // 与其他平台一致：发送管理员输入的提示词（默认 "hi"），留出足够的输出 token 以便模型回答。
 func (s *AntigravityGatewayService) buildClaudeTestRequest(projectID, mappedModel, prompt string) ([]byte, error) {
+	return s.buildClaudeTestRequestWithOptions(projectID, mappedModel, prompt, 0, "")
+}
+
+func (s *AntigravityGatewayService) buildClaudeTestRequestWithOptions(projectID, mappedModel, prompt string, maxTokens int, reasoningEffort string) ([]byte, error) {
 	content, err := json.Marshal(antigravityTestPrompt(prompt))
 	if err != nil {
 		return nil, err
+	}
+	resolvedMaxTokens := normalizeAccountTestMaxTokens(maxTokens)
+	if resolvedMaxTokens <= 0 {
+		resolvedMaxTokens = antigravityTestMaxOutputTokens
 	}
 	claudeReq := &antigravity.ClaudeRequest{
 		Model: mappedModel,
@@ -581,8 +612,11 @@ func (s *AntigravityGatewayService) buildClaudeTestRequest(projectID, mappedMode
 				Content: json.RawMessage(content),
 			},
 		},
-		MaxTokens: antigravityTestMaxOutputTokens,
+		MaxTokens: resolvedMaxTokens,
 		Stream:    false,
+	}
+	if normalized := normalizeAccountTestReasoningEffort(reasoningEffort); normalized != "" && normalized != "none" {
+		claudeReq.Thinking = &antigravity.ThinkingConfig{Type: "adaptive"}
 	}
 	return antigravity.TransformClaudeToGemini(claudeReq, projectID, mappedModel)
 }

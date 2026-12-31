@@ -1151,6 +1151,85 @@ export async function refreshOpenCodeGoUsage(id: number): Promise<OpenCodeGoUsag
   return data
 }
 
+export interface AccountBatchTestRunSummary {
+  total: number
+  success: number
+  with_html: number
+  failed: number
+  incomplete: number
+}
+
+export type AccountBatchTestItemStatus =
+  | 'pending'
+  | 'running'
+  | 'success'
+  | 'no_html'
+  | 'error'
+  | 'cancelled'
+
+export interface AccountBatchTestHistoryItem {
+  account_id: number
+  account_name: string
+  platform: string
+  account_type: string
+  requested_model: string
+  actual_model: string
+  status: AccountBatchTestItemStatus
+  duration_ms: number
+  error?: string
+  has_html: boolean
+  html_size?: number
+  raw_output?: string
+  html?: string
+}
+
+export interface AccountBatchTestHistoryRun {
+  id: string
+  test_type: string
+  test_name: string
+  prompt: string
+  reasoning_effort?: string
+  created_at: string
+  updated_at: string
+  summary: AccountBatchTestRunSummary
+  items: AccountBatchTestHistoryItem[]
+}
+
+export interface SaveAccountBatchTestHistoryRequest {
+  test_type: string
+  test_name: string
+  prompt: string
+  reasoning_effort?: string
+  items: AccountBatchTestHistoryItem[]
+}
+
+export async function listBatchTestHistory(): Promise<AccountBatchTestHistoryRun[]> {
+  const { data } = await apiClient.get<{ runs: AccountBatchTestHistoryRun[] }>('/admin/accounts/batch-tests/history')
+  return data.runs || []
+}
+
+export async function saveBatchTestHistory(
+  runId: string,
+  payload: SaveAccountBatchTestHistoryRequest
+): Promise<AccountBatchTestHistoryRun> {
+  const { data } = await apiClient.put<AccountBatchTestHistoryRun>(
+    `/admin/accounts/batch-tests/history/${encodeURIComponent(runId)}`,
+    payload
+  )
+  return data
+}
+
+export async function getBatchTestHistoryItemHtml(runId: string, accountId: number): Promise<string> {
+  const { data } = await apiClient.get<{ html: string }>(
+    `/admin/accounts/batch-tests/history/${encodeURIComponent(runId)}/items/${accountId}/html`
+  )
+  return data.html || ''
+}
+
+export async function deleteBatchTestHistory(runId: string): Promise<void> {
+  await apiClient.delete(`/admin/accounts/batch-tests/history/${encodeURIComponent(runId)}`)
+}
+
 export const accountsAPI = {
   list,
   listWithEtag,
@@ -1220,7 +1299,11 @@ export const accountsAPI = {
   updateOpenCodeGoUsageSettings,
   getOpenCodeGoUsage,
   setOpenCodeGoUsageAutoRefresh,
-  refreshOpenCodeGoUsage
+  refreshOpenCodeGoUsage,
+  listBatchTestHistory,
+  saveBatchTestHistory,
+  getBatchTestHistoryItemHtml,
+  deleteBatchTestHistory
 }
 
 export default accountsAPI

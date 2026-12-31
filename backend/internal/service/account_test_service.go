@@ -65,11 +65,161 @@ type TestEvent struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// AccountTestOptions carries optional media for admin connectivity tests.
+// AccountTestOptions carries optional media and execution flags for admin tests.
 // ImageDataURL / AudioDataURL are full data URLs (data:<mime>;base64,...).
+// ReadOnly skips every account state mutation (error/rate-limit/extra/recovery).
+// MaxTokens overrides small probe token caps when > 0 (clamped to 32768).
 type AccountTestOptions struct {
-	ImageDataURL string
-	AudioDataURL string
+	ImageDataURL    string
+	AudioDataURL    string
+	ReadOnly        bool
+	MaxTokens       int
+	ReasoningEffort string
+}
+
+type accountTestCtxKey string
+
+const (
+	accountTestReadOnlyCtxKey        accountTestCtxKey = "account_test_read_only"
+	accountTestMaxTokensCtxKey       accountTestCtxKey = "account_test_max_tokens"
+	accountTestReasoningEffortCtxKey accountTestCtxKey = "account_test_reasoning_effort"
+	accountTestMaxTokensCap                            = 32768
+	accountTestCustomMaxTokens                         = 8192
+)
+
+func withAccountTestReadOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, accountTestReadOnlyCtxKey, true)
+}
+
+func isAccountTestReadOnly(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(accountTestReadOnlyCtxKey).(bool)
+	return v
+}
+
+func withAccountTestMaxTokens(ctx context.Context, maxTokens int) context.Context {
+	clamped := normalizeAccountTestMaxTokens(maxTokens)
+	if clamped <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, accountTestMaxTokensCtxKey, clamped)
+}
+
+func accountTestMaxTokensFromCtx(ctx context.Context) int {
+	if ctx == nil {
+		return 0
+	}
+	v, _ := ctx.Value(accountTestMaxTokensCtxKey).(int)
+	return v
+}
+
+func normalizeAccountTestReasoningEffort(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "none", "low", "medium", "high", "xhigh", "max":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func withAccountTestReasoningEffort(ctx context.Context, effort string) context.Context {
+	normalized := normalizeAccountTestReasoningEffort(effort)
+	if normalized == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, accountTestReasoningEffortCtxKey, normalized)
+}
+
+func accountTestReasoningEffortFromCtx(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(accountTestReasoningEffortCtxKey).(string)
+	return v
+}
+
+func resolveOpenAITestReasoningEffort(effort, modelID string) string {
+	normalized := normalizeAccountTestReasoningEffort(effort)
+	if normalized == "" {
+		return ""
+	}
+	if isGLMThreeTierForcedThinkingModel(modelID) {
+		return normalizeGLMOpenAIReasoningEffort(normalized)
+	}
+	if isDeepSeekCodexModel(modelID) && normalized == "medium" {
+		return "high"
+	}
+	if resolved := normalizeOpenAIReasoningEffortForModel(normalized, modelID); resolved != "" {
+		return resolved
+	}
+	return normalized
+}
+
+func applyClaudeTestReasoningEffort(payload map[string]any, modelID, effort string) {
+	normalized := normalizeAccountTestReasoningEffort(effort)
+	if normalized == "" || normalized == "none" || payload == nil {
+		return
+	}
+	claudeEffort := normalized
+	if claudeEffort == "xhigh" {
+		claudeEffort = "max"
+	}
+	if isGLMThreeTierForcedThinkingModel(modelID) {
+		glmEffort := "high"
+		switch claudeEffort {
+		case "low":
+			glmEffort = "low"
+		case "max":
+			glmEffort = "max"
+		}
+		payload["thinking"] = map[string]any{"type": "enabled"}
+		payload["output_config"] = map[string]any{"effort": glmEffort}
+		return
+	}
+	payload["thinking"] = map[string]any{"type": "adaptive"}
+	payload["output_config"] = map[string]any{"effort": claudeEffort}
+}
+
+func buildGeminiTestThinkingConfig(modelID, effort string) map[string]any {
+	normalized := normalizeAccountTestReasoningEffort(effort)
+	if normalized == "" {
+		return nil
+	}
+	if normalized == "none" {
+		return map[string]any{"thinkingBudget": 0}
+	}
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	if strings.Contains(lower, "2.5") {
+		budget := -1
+		switch normalized {
+		case "low":
+			budget = 2048
+		case "medium":
+			budget = 8192
+		}
+		return map[string]any{"thinkingBudget": budget}
+	}
+	level := normalized
+	if level == "xhigh" || level == "max" {
+		level = "high"
+	}
+	return map[string]any{"thinkingLevel": level}
+}
+
+func normalizeAccountTestMaxTokens(maxTokens int) int {
+	if maxTokens <= 0 {
+		return 0
+	}
+	if maxTokens > accountTestMaxTokensCap {
+		return accountTestMaxTokensCap
+	}
+	return maxTokens
+}
+
+func (s *AccountTestService) canMutateAccountState(ctx context.Context) bool {
+	return s != nil && s.accountRepo != nil && !isAccountTestReadOnly(ctx)
 }
 
 func firstAccountTestOptions(opts []AccountTestOptions) AccountTestOptions {
@@ -295,9 +445,26 @@ func generateSessionString() (string, error) {
 
 // createTestPayload creates a Claude Code style test request payload
 func createTestPayload(modelID string) (map[string]any, error) {
+	return createTestPayloadWithOptions(modelID, "", 0)
+}
+
+func createTestPayloadWithOptions(modelID, prompt string, maxTokens int) (map[string]any, error) {
 	sessionID, err := generateSessionString()
 	if err != nil {
 		return nil, err
+	}
+
+	testPrompt := strings.TrimSpace(prompt)
+	if testPrompt == "" {
+		testPrompt = "hi"
+	}
+	resolvedMaxTokens := normalizeAccountTestMaxTokens(maxTokens)
+	if resolvedMaxTokens <= 0 {
+		if strings.TrimSpace(prompt) != "" {
+			resolvedMaxTokens = accountTestCustomMaxTokens
+		} else {
+			resolvedMaxTokens = 1024
+		}
 	}
 
 	payload := map[string]any{
@@ -308,7 +475,7 @@ func createTestPayload(modelID string) (map[string]any, error) {
 				"content": []map[string]any{
 					{
 						"type": "text",
-						"text": "hi",
+						"text": testPrompt,
 						"cache_control": map[string]string{
 							"type": "ephemeral",
 						},
@@ -328,7 +495,7 @@ func createTestPayload(modelID string) (map[string]any, error) {
 		"metadata": map[string]string{
 			"user_id": sessionID,
 		},
-		"max_tokens": 1024,
+		"max_tokens": resolvedMaxTokens,
 		"stream":     true,
 	}
 	if !claude.RejectsTemperature(modelID) {
@@ -362,15 +529,31 @@ func shouldUseStandardAnthropicAPIKeyProbe(account *Account) bool {
 }
 
 func createClaudeAccountTestPayload(account *Account, modelID string) (map[string]any, error) {
+	return createClaudeAccountTestPayloadWithOptions(account, modelID, "", 0)
+}
+
+func createClaudeAccountTestPayloadWithOptions(account *Account, modelID, prompt string, maxTokens int) (map[string]any, error) {
 	if shouldUseStandardAnthropicAPIKeyProbe(account) {
+		testPrompt := strings.TrimSpace(prompt)
+		if testPrompt == "" {
+			testPrompt = "hi"
+		}
+		resolvedMaxTokens := normalizeAccountTestMaxTokens(maxTokens)
+		if resolvedMaxTokens <= 0 {
+			if strings.TrimSpace(prompt) != "" {
+				resolvedMaxTokens = accountTestCustomMaxTokens
+			} else {
+				resolvedMaxTokens = 128
+			}
+		}
 		return map[string]any{
 			"model":      modelID,
-			"messages":   []map[string]any{{"role": "user", "content": "hi"}},
-			"max_tokens": 128,
+			"messages":   []map[string]any{{"role": "user", "content": testPrompt}},
+			"max_tokens": resolvedMaxTokens,
 			"stream":     true,
 		}, nil
 	}
-	return createTestPayload(modelID)
+	return createTestPayloadWithOptions(modelID, prompt, maxTokens)
 }
 
 func (s *AccountTestService) applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken, requestModel string) error {
@@ -429,8 +612,20 @@ func (s *AccountTestService) applyClaudeAccountTestHeaders(req *http.Request, ac
 // opts is optional media (image/audio data URLs for real generation / STT).
 func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int64, modelID string, prompt string, mode string, opts ...AccountTestOptions) error {
 	initAccountTestLogger(c, accountID, modelID, mode)
-	ctx := c.Request.Context()
 	testOpts := firstAccountTestOptions(opts)
+	ctx := c.Request.Context()
+	if testOpts.ReadOnly {
+		ctx = withAccountTestReadOnly(ctx)
+	}
+	if testOpts.MaxTokens > 0 {
+		ctx = withAccountTestMaxTokens(ctx, testOpts.MaxTokens)
+	}
+	if strings.TrimSpace(testOpts.ReasoningEffort) != "" {
+		ctx = withAccountTestReasoningEffort(ctx, testOpts.ReasoningEffort)
+	}
+	if testOpts.ReadOnly || testOpts.MaxTokens > 0 || strings.TrimSpace(testOpts.ReasoningEffort) != "" {
+		c.Request = c.Request.WithContext(ctx)
+	}
 
 	// Get account
 	account, err := s.accountRepo.GetByID(ctx, accountID)
@@ -470,7 +665,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		case APIProtocolChatCompletions:
 			return s.testCNProviderChatCompletionsConnection(c, account, modelID, prompt)
 		case APIProtocolAnthropic:
-			return s.testCNProviderAnthropicConnection(c, account, modelID)
+			return s.testCNProviderAnthropicConnection(c, account, modelID, prompt)
 		}
 	}
 
@@ -499,7 +694,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return s.testTypeSafeAccountConnection(c, account, prompt)
 	}
 
-	return s.testClaudeAccountConnection(c, account, modelID)
+	return s.testClaudeAccountConnectionWithPrompt(c, account, modelID, prompt)
 }
 
 // testModelRoutedAccountConnection probes the native endpoint for the selected
@@ -529,9 +724,9 @@ func (s *AccountTestService) testModelRoutedAccountConnection(c *gin.Context, ac
 	}
 	switch protocol {
 	case APIProtocolAnthropic:
-		return s.testCNProviderAnthropicConnection(c, account, testModelID)
+		return s.testCNProviderAnthropicConnection(c, account, testModelID, prompt)
 	case APIProtocolResponses:
-		return s.testNativeResponsesConnection(c, account, testModelID)
+		return s.testNativeResponsesConnection(c, account, testModelID, prompt)
 	default:
 		return s.testCNProviderChatCompletionsConnection(c, account, testModelID, prompt)
 	}
@@ -540,7 +735,7 @@ func (s *AccountTestService) testModelRoutedAccountConnection(c *gin.Context, ac
 // testNativeResponsesConnection probes a multi-protocol API-key account's
 // native Responses endpoint (the same probe the adaptive path uses, including
 // the stateless body normalization). Shared by OpenCode Go and Ollama Cloud.
-func (s *AccountTestService) testNativeResponsesConnection(c *gin.Context, account *Account, testModelID string) error {
+func (s *AccountTestService) testNativeResponsesConnection(c *gin.Context, account *Account, testModelID string, prompt string) error {
 	authToken := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 	if authToken == "" {
 		return s.sendErrorAndEnd(c, "No API key available")
@@ -552,7 +747,7 @@ func (s *AccountTestService) testNativeResponsesConnection(c *gin.Context, accou
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: mappedModelID})
-	return s.testCNProviderAdaptiveResponsesConnection(c, account, mappedModelID, authToken)
+	return s.testCNProviderAdaptiveResponsesConnection(c, account, mappedModelID, authToken, prompt)
 }
 
 // testOllamaCloudAccountConnection probes an Ollama Cloud account's native
@@ -574,9 +769,9 @@ func (s *AccountTestService) testOllamaCloudAccountConnection(c *gin.Context, ac
 		// Responses 无状态归一化均已按 ollama_cloud 适配。
 		return s.testCNProviderAdaptiveConnection(c, account, testModelID, prompt)
 	case APIProtocolAnthropic:
-		return s.testCNProviderAnthropicConnection(c, account, testModelID)
+		return s.testCNProviderAnthropicConnection(c, account, testModelID, prompt)
 	case APIProtocolResponses:
-		return s.testNativeResponsesConnection(c, account, testModelID)
+		return s.testNativeResponsesConnection(c, account, testModelID, prompt)
 	default:
 		return s.testCNProviderChatCompletionsConnection(c, account, testModelID, prompt)
 	}
@@ -618,6 +813,10 @@ func (s *AccountTestService) testCNProviderChatCompletionsConnection(c *gin.Cont
 
 // testClaudeAccountConnection tests an Anthropic Claude account's connection
 func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account *Account, modelID string) error {
+	return s.testClaudeAccountConnectionWithPrompt(c, account, modelID, "")
+}
+
+func (s *AccountTestService) testClaudeAccountConnectionWithPrompt(c *gin.Context, account *Account, modelID string, prompt string) error {
 	ctx := c.Request.Context()
 
 	// Determine the model to use
@@ -634,10 +833,10 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 
 	// Bedrock accounts use a separate test path
 	if account.IsBedrock() {
-		return s.testBedrockAccountConnection(c, ctx, account, testModelID)
+		return s.testBedrockAccountConnection(c, ctx, account, testModelID, prompt)
 	}
 	if account.Type == AccountTypeServiceAccount {
-		return s.testClaudeVertexServiceAccountConnection(c, ctx, account, testModelID)
+		return s.testClaudeVertexServiceAccountConnection(c, ctx, account, testModelID, prompt)
 	}
 
 	// Determine authentication method and API URL
@@ -676,10 +875,11 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 
-	payload, err := createClaudeAccountTestPayload(account, testModelID)
+	payload, err := createClaudeAccountTestPayloadWithOptions(account, testModelID, prompt, accountTestMaxTokensFromCtx(ctx))
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
+	applyClaudeTestReasoningEffort(payload, testModelID, accountTestReasoningEffortFromCtx(ctx))
 	payloadBytes, _ := json.Marshal(payload)
 
 	// Send test_start event
@@ -711,7 +911,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
 
 		// 403 表示账号被上游封禁，标记为 error 状态
-		if resp.StatusCode == http.StatusForbidden {
+		if resp.StatusCode == http.StatusForbidden && s.canMutateAccountState(ctx) {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 
@@ -722,7 +922,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	return s.processClaudeStream(c, resp.Body)
 }
 
-func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Context, ctx context.Context, account *Account, testModelID string) error {
+func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Context, ctx context.Context, account *Account, testModelID string, prompt string) error {
 	if mappedModel, matched := account.ResolveMappedModel(testModelID); matched {
 		testModelID = mappedModel
 	} else {
@@ -735,10 +935,11 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 
-	payload, err := createTestPayload(testModelID)
+	payload, err := createTestPayloadWithOptions(testModelID, prompt, accountTestMaxTokensFromCtx(ctx))
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
+	applyClaudeTestReasoningEffort(payload, testModelID, accountTestReasoningEffortFromCtx(ctx))
 	payloadBytes, _ := json.Marshal(payload)
 	vertexBody, err := buildVertexAnthropicRequestBody(payloadBytes)
 	if err != nil {
@@ -781,7 +982,7 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
-		if resp.StatusCode == http.StatusForbidden {
+		if resp.StatusCode == http.StatusForbidden && s.canMutateAccountState(ctx) {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 		return s.sendErrorAndEnd(c, errMsg)
@@ -791,6 +992,22 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 }
 
 func buildBedrockTestPayload(modelID string) map[string]any {
+	return buildBedrockTestPayloadWithOptions(modelID, "", 0)
+}
+
+func buildBedrockTestPayloadWithOptions(modelID, prompt string, maxTokens int) map[string]any {
+	testPrompt := strings.TrimSpace(prompt)
+	if testPrompt == "" {
+		testPrompt = "hi"
+	}
+	resolvedMaxTokens := normalizeAccountTestMaxTokens(maxTokens)
+	if resolvedMaxTokens <= 0 {
+		if strings.TrimSpace(prompt) != "" {
+			resolvedMaxTokens = accountTestCustomMaxTokens
+		} else {
+			resolvedMaxTokens = 256
+		}
+	}
 	payload := map[string]any{
 		"anthropic_version": "bedrock-2023-05-31",
 		"messages": []map[string]any{
@@ -799,12 +1016,12 @@ func buildBedrockTestPayload(modelID string) map[string]any {
 				"content": []map[string]any{
 					{
 						"type": "text",
-						"text": "hi",
+						"text": testPrompt,
 					},
 				},
 			},
 		},
-		"max_tokens": 256,
+		"max_tokens": resolvedMaxTokens,
 	}
 	if !claude.RejectsTemperature(modelID) {
 		payload["temperature"] = 1
@@ -813,7 +1030,7 @@ func buildBedrockTestPayload(modelID string) map[string]any {
 }
 
 // testBedrockAccountConnection tests a Bedrock (SigV4 or API Key) account using non-streaming invoke
-func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx context.Context, account *Account, testModelID string) error {
+func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx context.Context, account *Account, testModelID string, prompt string) error {
 	region := bedrockRuntimeRegion(account)
 	resolvedModelID, ok := ResolveBedrockModelID(account, testModelID)
 	if !ok {
@@ -829,7 +1046,9 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 	c.Writer.Flush()
 
 	// Create a minimal Bedrock-compatible payload (no stream, no cache_control)
-	bedrockBody, _ := json.Marshal(buildBedrockTestPayload(testModelID))
+	bedrockPayload := buildBedrockTestPayloadWithOptions(testModelID, prompt, accountTestMaxTokensFromCtx(ctx))
+	applyClaudeTestReasoningEffort(bedrockPayload, testModelID, accountTestReasoningEffortFromCtx(ctx))
+	bedrockBody, _ := json.Marshal(bedrockPayload)
 
 	// Use non-streaming endpoint (response is standard Claude JSON)
 	apiURL := BuildBedrockURL(region, testModelID, false)
@@ -1002,10 +1221,17 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 	// A standard Platform API connectivity test must not identify as Codex:
 	// an organization can have Responses access without Codex API-key access.
+	// Read-only custom-prompt batch tests on non-OAuth API-key accounts also
+	// omit Codex CLI instructions so third-party/DeepSeek/OpenAI models receive
+	// a clean user prompt without coding-agent system-prompt bias.
 	officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(apiURL)
-	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)
-	if officialAPIKey {
+	cleanCustomPromptAPIKey := !isOAuth && isAccountTestReadOnly(ctx) && strings.TrimSpace(prompt) != ""
+	payload := createOpenAITestPayloadWithPrompt(upstreamTestModelID, prompt, isOAuth)
+	if officialAPIKey || cleanCustomPromptAPIKey {
 		delete(payload, "instructions")
+	}
+	if effort := resolveOpenAITestReasoningEffort(accountTestReasoningEffortFromCtx(ctx), upstreamTestModelID); effort != "" {
+		payload["reasoning"] = map[string]any{"effort": effort}
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
@@ -1023,7 +1249,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 
 	// Set common headers
 	req.Header.Set("Content-Type", "application/json")
-	if !isOAuth && !officialAPIKey {
+	if !isOAuth && !officialAPIKey && !cleanCustomPromptAPIKey {
 		applyOpenAICodexProbeHeaders(req.Header)
 	}
 	if credentialAccount.IsOpenAIAgentIdentity() {
@@ -1073,7 +1299,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if isOAuth && s.accountRepo != nil {
+	if isOAuth && s.canMutateAccountState(ctx) {
 		if updates, err := extractOpenAICodexProbeUpdates(resp); err == nil && len(updates) > 0 {
 			_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 			mergeAccountExtra(account, updates)
@@ -1083,7 +1309,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		body = redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, body)
-		if !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
+		if !isAccountTestReadOnly(ctx) && !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
 			expectedTaskID := credentialAccount.GetCredential("task_id")
 			if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount, expectedTaskID); err != nil {
 				return s.sendErrorAndEnd(c, fmt.Sprintf("Agent Identity task recovery failed: %s", err.Error()))
@@ -1095,7 +1321,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
 		// 401 Unauthorized: 标记账号为永久错误
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if resp.StatusCode == http.StatusUnauthorized && s.canMutateAccountState(ctx) {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -1157,7 +1383,7 @@ func (s *AccountTestService) testGrokAccountConnection(c *gin.Context, account *
 		if mapped := strings.TrimSpace(account.GetMappedModel(testModelID)); mapped != "" {
 			testModelID = mapped
 		}
-		return s.testGrokResponsesConnection(c, ctx, account, authToken, testModelID)
+		return s.testGrokResponsesConnection(c, ctx, account, authToken, testModelID, prompt)
 	}
 
 	// mode == default: infer from model family (legacy UI / API clients).
@@ -1175,7 +1401,7 @@ func (s *AccountTestService) testGrokAccountConnection(c *gin.Context, account *
 	case isGrokVideoGenerationModel(testModelID):
 		return s.testGrokVideoGeneration(c, ctx, account, authToken, testModelID, resolveGrokVideoPrompt(prompt), opts)
 	default:
-		return s.testGrokResponsesConnection(c, ctx, account, authToken, testModelID)
+		return s.testGrokResponsesConnection(c, ctx, account, authToken, testModelID, prompt)
 	}
 }
 
@@ -1270,7 +1496,7 @@ func (s *AccountTestService) applyGrokTestRequestHeaders(req *http.Request, acco
 }
 
 func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, account *Account, resp *http.Response) {
-	if resp == nil {
+	if resp == nil || isAccountTestReadOnly(ctx) {
 		return
 	}
 	now := time.Now()
@@ -1361,7 +1587,7 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	}
 }
 
-func (s *AccountTestService) testGrokResponsesConnection(c *gin.Context, ctx context.Context, account *Account, authToken, testModelID string) error {
+func (s *AccountTestService) testGrokResponsesConnection(c *gin.Context, ctx context.Context, account *Account, authToken, testModelID, prompt string) error {
 	apiURL, err := buildGrokResponsesURL(account, s.cfg, s.settingService)
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid Grok base URL: %s", err.Error()))
@@ -1369,7 +1595,20 @@ func (s *AccountTestService) testGrokResponsesConnection(c *gin.Context, ctx con
 
 	s.prepareGrokTestSSE(c)
 
-	payloadBytes, err := buildGrokQuotaProbeBody(testModelID)
+	var payloadBytes []byte
+	if trimmedPrompt := strings.TrimSpace(prompt); trimmedPrompt != "" {
+		grokPayload := map[string]any{
+			"model":  testModelID,
+			"input":  trimmedPrompt,
+			"stream": true,
+		}
+		if effort := resolveOpenAITestReasoningEffort(accountTestReasoningEffortFromCtx(ctx), testModelID); effort != "" && effort != "none" {
+			grokPayload["reasoning"] = map[string]any{"effort": effort}
+		}
+		payloadBytes, err = json.Marshal(grokPayload)
+	} else {
+		payloadBytes, err = buildGrokQuotaProbeBody(testModelID)
+	}
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create Grok test payload")
 	}
@@ -2249,6 +2488,9 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 	c.Writer.Flush()
 
 	payload := createOpenAIChatCompletionsTestPayload(testModelID, prompt)
+	if effort := resolveOpenAITestReasoningEffort(accountTestReasoningEffortFromCtx(ctx), testModelID); effort != "" {
+		payload["reasoning_effort"] = effort
+	}
 	payloadBytes, _ := json.Marshal(payload)
 
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
@@ -2286,7 +2528,7 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if resp.StatusCode == http.StatusUnauthorized && s.canMutateAccountState(ctx) {
 			errMsg := fmt.Sprintf("Chat Completions authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2410,7 +2652,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 
 	resp, err := s.doOpenAIAccountTestUpstream(req, proxyURL, account, true)
 	if err != nil {
-		if s.accountRepo != nil {
+		if s.canMutateAccountState(ctx) {
 			updates := buildOpenAICompactProbeExtraUpdates(nil, nil, err, false, time.Now())
 			_ = s.accountRepo.UpdateExtra(ctx, account.ID, updates)
 			mergeAccountExtra(account, updates)
@@ -2421,7 +2663,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	body = redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, body)
-	if !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
+	if !isAccountTestReadOnly(ctx) && !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
 		expectedTaskID := credentialAccount.GetCredential("task_id")
 		if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount, expectedTaskID); err != nil {
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Agent Identity task recovery failed: %s", err.Error()))
@@ -2431,7 +2673,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	}
 
 	compactionFound := openAICompactProbeFoundCompactionItem(body)
-	if s.accountRepo != nil {
+	if s.canMutateAccountState(ctx) {
 		updates := buildOpenAICompactProbeExtraUpdates(resp, body, nil, compactionFound, time.Now())
 		if codexUpdates, err := extractOpenAICodexProbeUpdates(resp); err == nil && len(codexUpdates) > 0 {
 			updates = mergeExtraUpdates(updates, codexUpdates)
@@ -2447,7 +2689,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
+		if resp.StatusCode == http.StatusUnauthorized && s.canMutateAccountState(ctx) {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -2464,7 +2706,7 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 }
 
 func (s *AccountTestService) reconcileOpenAI429State(ctx context.Context, account *Account, headers http.Header, body []byte) {
-	if s == nil || s.accountRepo == nil || account == nil {
+	if !s.canMutateAccountState(ctx) || account == nil {
 		return
 	}
 
@@ -2534,7 +2776,7 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 	c.Writer.Flush()
 
 	// Create test payload (Gemini format)
-	payload := createGeminiTestPayload(testModelID, prompt)
+	payload := createGeminiTestPayloadWithEffort(testModelID, prompt, accountTestReasoningEffortFromCtx(ctx))
 
 	// Build request based on account type
 	var req *http.Request
@@ -2586,7 +2828,7 @@ func (s *AccountTestService) routeAntigravityTest(c *gin.Context, account *Accou
 		if strings.HasPrefix(modelID, "gemini-") {
 			return s.testGeminiAccountConnection(c, account, modelID, prompt)
 		}
-		return s.testClaudeAccountConnection(c, account, modelID)
+		return s.testClaudeAccountConnectionWithPrompt(c, account, modelID, prompt)
 	}
 	return s.testAntigravityAccountConnection(c, account, modelID, prompt)
 }
@@ -2766,6 +3008,10 @@ func (s *AccountTestService) buildCodeAssistRequest(ctx context.Context, accessT
 // createGeminiTestPayload creates a minimal test payload for Gemini API.
 // Image models use the image-generation path so the frontend can preview the returned image.
 func createGeminiTestPayload(modelID string, prompt string) []byte {
+	return createGeminiTestPayloadWithEffort(modelID, prompt, "")
+}
+
+func createGeminiTestPayloadWithEffort(modelID, prompt, reasoningEffort string) []byte {
 	if isImageGenerationModel(modelID) {
 		imagePrompt := strings.TrimSpace(prompt)
 		if imagePrompt == "" {
@@ -2811,6 +3057,11 @@ func createGeminiTestPayload(modelID string, prompt string) []byte {
 				{"text": "You are a helpful AI assistant."},
 			},
 		},
+	}
+	if thinkingCfg := buildGeminiTestThinkingConfig(modelID, reasoningEffort); thinkingCfg != nil {
+		payload["generationConfig"] = map[string]any{
+			"thinkingConfig": thinkingCfg,
+		}
 	}
 	bytes, _ := json.Marshal(payload)
 	return bytes
@@ -2860,7 +3111,11 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 						for _, part := range parts {
 							if partMap, ok := part.(map[string]any); ok {
 								if text, ok := partMap["text"].(string); ok && text != "" {
-									s.sendEvent(c, TestEvent{Type: "content", Text: text})
+									if isThought, _ := partMap["thought"].(bool); isThought {
+										s.sendEvent(c, TestEvent{Type: "thinking", Text: text})
+									} else {
+										s.sendEvent(c, TestEvent{Type: "content", Text: text})
+									}
 								}
 								if inlineData, ok := partMap["inlineData"].(map[string]any); ok {
 									mimeType, _ := inlineData["mimeType"].(string)
@@ -2899,6 +3154,14 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 
 // createOpenAITestPayload creates a test payload for OpenAI Responses API
 func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
+	return createOpenAITestPayloadWithPrompt(modelID, "", isOAuth)
+}
+
+func createOpenAITestPayloadWithPrompt(modelID, prompt string, isOAuth bool) map[string]any {
+	testPrompt := strings.TrimSpace(prompt)
+	if testPrompt == "" {
+		testPrompt = "hi"
+	}
 	payload := map[string]any{
 		"model": modelID,
 		"input": []map[string]any{
@@ -2907,7 +3170,7 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 				"content": []map[string]any{
 					{
 						"type": "input_text",
-						"text": "hi",
+						"text": testPrompt,
 					},
 				},
 			},
@@ -2979,8 +3242,11 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 		switch eventType {
 		case "content_block_delta":
 			if delta, ok := data["delta"].(map[string]any); ok {
-				if text, ok := delta["text"].(string); ok {
+				if text, ok := delta["text"].(string); ok && text != "" {
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
+				}
+				if thinking, ok := delta["thinking"].(string); ok && thinking != "" {
+					s.sendEvent(c, TestEvent{Type: "thinking", Text: thinking})
 				}
 			}
 		case "message_stop":
@@ -3067,6 +3333,11 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 					seenText = seenText || strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
+				if reasoning, ok := delta["reasoning_content"].(string); ok && reasoning != "" {
+					s.sendEvent(c, TestEvent{Type: "thinking", Text: reasoning})
+				} else if reasoning, ok := delta["reasoning"].(string); ok && reasoning != "" {
+					s.sendEvent(c, TestEvent{Type: "thinking", Text: reasoning})
+				}
 			}
 			if message, ok := choice["message"].(map[string]any); ok && !seenText {
 				if text, ok := message["content"].(string); ok && text != "" {
@@ -3127,6 +3398,10 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 		case "response.output_item.done":
 			if !seenText && doneText.Len() == 0 {
 				_, _ = itemText.WriteString(extractOpenAIResponsesCompletedText(map[string]any{"output": []any{data["item"]}}))
+			}
+		case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
+			if delta, ok := data["delta"].(string); ok && delta != "" {
+				s.sendEvent(c, TestEvent{Type: "thinking", Text: delta})
 			}
 		case "response.completed", "response.done":
 			response, _ := data["response"].(map[string]any)

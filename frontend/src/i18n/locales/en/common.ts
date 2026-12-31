@@ -183,6 +183,7 @@ export default {
     modelPlaza: 'Model Plaza',
     subscriptions: 'Subscriptions',
     accounts: 'Accounts',
+    accountBatchTest: 'Account Batch Test',
     plugins: 'Plugins',
     proxies: 'Proxies',
     egressPanel: 'Egress',

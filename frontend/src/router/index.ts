@@ -561,6 +561,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/account-batch-test',
+    name: 'AdminAccountBatchTest',
+    component: () => import('@/views/admin/AccountBatchTestView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Account Batch Test',
+      titleKey: 'admin.accountBatchTest.title',
+      descriptionKey: 'admin.accountBatchTest.description'
+    }
+  },
+  {
     path: '/admin/plugins',
     name: 'AdminPlugins',
     component: () => import('@/views/admin/PluginsView.vue'),
