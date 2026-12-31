@@ -65,6 +65,7 @@ type batchReadOnlyUpstreamStub struct {
 	statusCode int
 	respBody   string
 	respHeader http.Header
+	delay      time.Duration
 	lastBody   []byte
 	callCount  int
 }
@@ -77,6 +78,13 @@ func (u *batchReadOnlyUpstreamStub) DoWithTLS(req *http.Request, _ string, _ int
 	u.callCount++
 	if req.Body != nil {
 		u.lastBody, _ = io.ReadAll(req.Body)
+	}
+	if u.delay > 0 {
+		select {
+		case <-time.After(u.delay):
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
 	}
 	hdr := u.respHeader
 	if hdr == nil {
@@ -230,4 +238,42 @@ func TestAccountTestCNAdaptiveCustomPromptRunsSingleChannel(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, upstream.callCount, "custom prompt should probe only the primary endpoint instead of concatenating 3 protocol probes")
 	require.Contains(t, w.Body.String(), `\u003csvg\u003e\u003c/svg\u003e`)
+}
+
+func TestAccountTestSSEKeepaliveFlushesDuringSilentWait(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	prevInterval := accountTestSSEKeepaliveInterval
+	accountTestSSEKeepaliveInterval = 20 * time.Millisecond
+	t.Cleanup(func() { accountTestSSEKeepaliveInterval = prevInterval })
+
+	account := &Account{
+		ID:       66,
+		Name:     "slow-openai-oauth",
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeOAuth,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			"access_token": "oauth-test-token",
+		},
+	}
+	repo := &batchReadOnlyAccountRepoStub{account: account}
+	upstream := &batchReadOnlyUpstreamStub{
+		statusCode: http.StatusOK,
+		delay:      95 * time.Millisecond,
+		respBody:   "data: {\"type\":\"response.output_text.delta\",\"delta\":\"<html>ok</html>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+	}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: batchReadOnlyTestConfig()}
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/66/test", bytes.NewReader(nil))
+
+	err := svc.TestAccountConnection(c, 66, "gpt-6.3-astra", "pelican html", "", AccountTestOptions{
+		ReadOnly: true,
+	})
+	require.NoError(t, err)
+	body := w.Body.String()
+	require.Contains(t, body, ": keepalive\n\n")
+	require.Contains(t, body, `"type":"test_complete"`)
 }

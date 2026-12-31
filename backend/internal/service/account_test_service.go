@@ -83,9 +83,23 @@ const (
 	accountTestReadOnlyCtxKey        accountTestCtxKey = "account_test_read_only"
 	accountTestMaxTokensCtxKey       accountTestCtxKey = "account_test_max_tokens"
 	accountTestReasoningEffortCtxKey accountTestCtxKey = "account_test_reasoning_effort"
+	accountTestSSEWriterContextKey                     = "account_test_sse_writer"
 	accountTestMaxTokensCap                            = 32768
 	accountTestCustomMaxTokens                         = 8192
 )
+
+// accountTestSSEKeepaliveInterval controls how often long-running SSE account
+// tests emit `: keepalive` comment frames while waiting on silent upstream
+// reasoning, preventing Cloudflare (100s) and intermediate proxies from
+// resetting idle streams.
+var accountTestSSEKeepaliveInterval = 15 * time.Second
+
+type accountTestSSEWriter struct {
+	mu        sync.Mutex
+	started   bool
+	stopped   bool
+	lastWrite time.Time
+}
 
 func withAccountTestReadOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, accountTestReadOnlyCtxKey, true)
@@ -626,6 +640,8 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if testOpts.ReadOnly || testOpts.MaxTokens > 0 || strings.TrimSpace(testOpts.ReasoningEffort) != "" {
 		c.Request = c.Request.WithContext(ctx)
 	}
+	stopKeepalive := s.startSSEKeepalive(c)
+	defer stopKeepalive()
 
 	// Get account
 	account, err := s.accountRepo.GetByID(ctx, accountID)
@@ -3704,6 +3720,68 @@ func (s *AccountTestService) testOpenAIImageOAuth(c *gin.Context, ctx context.Co
 	return nil
 }
 
+func (s *AccountTestService) startSSEKeepalive(c *gin.Context) func() {
+	if c == nil || c.Writer == nil {
+		return func() {}
+	}
+	if bg, ok := c.Get(accountTestBackgroundKey); ok {
+		if isBg, _ := bg.(bool); isBg {
+			return func() {}
+		}
+	}
+	interval := accountTestSSEKeepaliveInterval
+	if interval <= 0 {
+		return func() {}
+	}
+
+	state := &accountTestSSEWriter{}
+	c.Set(accountTestSSEWriterContextKey, state)
+
+	ctx := context.Background()
+	if c.Request != nil {
+		ctx = c.Request.Context()
+	}
+
+	stopCh := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				state.mu.Lock()
+				if state.stopped || !state.started || time.Since(state.lastWrite) < interval {
+					state.mu.Unlock()
+					continue
+				}
+				_, err := io.WriteString(c.Writer, ": keepalive\n\n")
+				if err != nil {
+					state.mu.Unlock()
+					return
+				}
+				c.Writer.Flush()
+				state.lastWrite = time.Now()
+				state.mu.Unlock()
+			}
+		}
+	}()
+
+	return func() {
+		state.mu.Lock()
+		state.stopped = true
+		state.mu.Unlock()
+		close(stopCh)
+		wg.Wait()
+	}
+}
+
 func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 	if event.Type == "test_complete" {
 		if suppress, ok := c.Get(accountTestSuppressCompletionContextKey); ok {
@@ -3713,11 +3791,23 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 		}
 	}
 	eventJSON, _ := json.Marshal(event)
+	var sseState *accountTestSSEWriter
+	if rawState, ok := c.Get(accountTestSSEWriterContextKey); ok {
+		sseState, _ = rawState.(*accountTestSSEWriter)
+	}
+	if sseState != nil {
+		sseState.mu.Lock()
+		defer sseState.mu.Unlock()
+	}
 	if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", eventJSON); err != nil {
 		log.Printf("failed to write SSE event: %v", err)
 		return
 	}
 	c.Writer.Flush()
+	if sseState != nil && strings.HasPrefix(strings.ToLower(c.Writer.Header().Get("Content-Type")), "text/event-stream") {
+		sseState.started = true
+		sseState.lastWrite = time.Now()
+	}
 }
 
 // sendErrorAndEnd sends an error event and ends the stream
