@@ -1,9 +1,17 @@
 package handler
 
 import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -135,7 +143,7 @@ func TestOpenAIReasoningEffortPolicyForCompositeTarget(t *testing.T) {
 	openAICtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	openAICtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	openAICtx.Request = openAICtx.Request.WithContext(service.WithResolvedTargetPlatform(openAICtx.Request.Context(), service.PlatformOpenAI))
-	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(openAICtx, apiKey, body, service.ReasoningEffortPathResponses)
+	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(openAICtx, apiKey, body)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.JSONEq(t, `{"reasoning":{"effort":"medium"}}`, string(got))
@@ -184,7 +192,7 @@ func TestOpenAIReasoningEffortPolicyForCompositeTarget(t *testing.T) {
 	denyCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	denyCtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	denyCtx.Request = denyCtx.Request.WithContext(service.WithResolvedTargetPlatform(denyCtx.Request.Context(), service.PlatformOpenAI))
-	_, _, err = applyOpenAIReasoningEffortPolicyForRequest(denyCtx, denyAPIKey, body, service.ReasoningEffortPathResponses)
+	_, _, err = applyOpenAIReasoningEffortPolicyForRequest(denyCtx, denyAPIKey, body)
 	require.Error(t, err)
 	var overLimit *service.ReasoningEffortOverLimitError
 	require.ErrorAs(t, err, &overLimit)
@@ -198,7 +206,7 @@ func TestOpenAIReasoningEffortPolicyForCompositeTarget(t *testing.T) {
 	mappingDenyCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	mappingDenyCtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	mappingDenyCtx.Request = mappingDenyCtx.Request.WithContext(service.WithResolvedTargetPlatform(mappingDenyCtx.Request.Context(), service.PlatformOpenAI))
-	_, changed, err = applyOpenAIReasoningEffortPolicyForRequest(mappingDenyCtx, mappingDenyAPIKey, body, service.ReasoningEffortPathResponses)
+	_, changed, err = applyOpenAIReasoningEffortPolicyForRequest(mappingDenyCtx, mappingDenyAPIKey, body)
 	require.Error(t, err)
 	require.False(t, changed)
 	var mappingDenied *service.ReasoningEffortMappingDeniedError
@@ -209,7 +217,7 @@ func TestOpenAIReasoningEffortPolicyForCompositeTarget(t *testing.T) {
 	grokCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	grokCtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	grokCtx.Request = grokCtx.Request.WithContext(service.WithResolvedTargetPlatform(grokCtx.Request.Context(), service.PlatformGrok))
-	got, changed, err = applyOpenAIReasoningEffortPolicyForRequest(grokCtx, apiKey, body, service.ReasoningEffortPathResponses)
+	got, changed, err = applyOpenAIReasoningEffortPolicyForRequest(grokCtx, apiKey, body)
 	require.NoError(t, err)
 	require.False(t, changed)
 	require.Equal(t, body, got)
@@ -224,7 +232,7 @@ func TestOpenAIShapedReasoningEffortPolicyForAnthropicGroup(t *testing.T) {
 		MaxReasoningEffort: "xhigh",
 	}}
 
-	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(c, apiKey, []byte(`{"reasoning":{"effort":"max"}}`), service.ReasoningEffortPathResponses)
+	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(c, apiKey, []byte(`{"reasoning":{"effort":"max"}}`))
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Equal(t, "xhigh", gjson.GetBytes(got, "reasoning.effort").String())
@@ -296,7 +304,7 @@ func TestUnsetReasoningEffortPolicyInjectsByEndpoint(t *testing.T) {
 	responsesCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	responsesCtx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 	responsesCtx.Request = responsesCtx.Request.WithContext(service.WithResolvedTargetPlatform(responsesCtx.Request.Context(), service.PlatformOpenAI))
-	got, changed, err := applyOpenAIReasoningEffortPolicyForRequest(responsesCtx, apiKey, []byte(`{"model":"gpt-5.4","input":"hi"}`), service.ReasoningEffortPathResponses)
+	got, changed, err := applyOpenAIReasoningEffortPolicyForRequestWithPath(responsesCtx, apiKey, []byte(`{"model":"gpt-5.4","input":"hi"}`), service.ReasoningEffortPathResponses)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Equal(t, "minimal", gjson.GetBytes(got, "reasoning.effort").String())
@@ -304,7 +312,7 @@ func TestUnsetReasoningEffortPolicyInjectsByEndpoint(t *testing.T) {
 	chatCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	chatCtx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	chatCtx.Request = chatCtx.Request.WithContext(service.WithResolvedTargetPlatform(chatCtx.Request.Context(), service.PlatformOpenAI))
-	got, changed, err = applyOpenAIReasoningEffortPolicyForRequest(chatCtx, apiKey, []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}]}`), service.ReasoningEffortPathChatCompletions)
+	got, changed, err = applyOpenAIReasoningEffortPolicyForRequestWithPath(chatCtx, apiKey, []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}]}`), service.ReasoningEffortPathChatCompletions)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Equal(t, "minimal", gjson.GetBytes(got, "reasoning_effort").String())
@@ -316,6 +324,77 @@ func TestUnsetReasoningEffortPolicyInjectsByEndpoint(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Equal(t, "low", gjson.GetBytes(got, "output_config.effort").String())
+}
+
+func TestCompositeCNReasoningEffortPolicies(testContext *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, platform := range []string{service.PlatformDeepseek, service.PlatformKimi, service.PlatformZhipu, service.PlatformMiniMax, service.PlatformGrok, service.PlatformGemini, service.PlatformOpenCodeGo, service.PlatformCommandCode, service.PlatformCline} {
+		testContext.Run(platform, func(testContext *testing.T) {
+			ginContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ginContext.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			ginContext.Request = ginContext.Request.WithContext(service.WithResolvedTargetPlatform(ginContext.Request.Context(), platform))
+			apiKey := &service.APIKey{Group: &service.Group{
+				Platform: service.PlatformComposite,
+				ReasoningEffortMappings: []service.ReasoningEffortMapping{
+					{From: "low", To: "max", MatchType: "exact", Model: "deepseek-flash"},
+				},
+			}}
+			body := []byte(`{"model":"deepseek-flash","output_config":{"effort":"low"}}`)
+			wantEffort := "low"
+			if service.IsCNProvider(platform) {
+				wantEffort = "max"
+			}
+			for _, apply := range []func(*gin.Context, *service.APIKey, []byte) ([]byte, bool, error){applyOpenAIReasoningEffortPolicyForRequest, applyAnthropicReasoningEffortPolicyForRequest} {
+				got, changed, err := apply(ginContext, apiKey, body)
+				require.NoError(testContext, err)
+				require.Equal(testContext, service.IsCNProvider(platform), changed)
+				require.Equal(testContext, wantEffort, gjson.GetBytes(got, "output_config.effort").String())
+			}
+			bindOpenAIReasoningEffortPolicyForMessagesRequest(ginContext, apiKey, body)
+			got, _, err := service.ApplyOpenAIReasoningEffortPolicyFromContext(ginContext.Request.Context(), body)
+			require.NoError(testContext, err)
+			require.Equal(testContext, wantEffort, gjson.GetBytes(got, "output_config.effort").String())
+			if !service.IsCNProvider(platform) {
+				return
+			}
+			require.Equal(testContext, "low", *service.RequestedReasoningEffortFromContext(ginContext.Request.Context()))
+			apiKey.Group.ReasoningEffortMappings[0].To = "minimal"
+			openAIBody, _, err := applyOpenAIReasoningEffortPolicyForRequest(ginContext, apiKey, []byte(`{"model":"deepseek-flash","reasoning_effort":"low"}`))
+			require.NoError(testContext, err)
+			require.Equal(testContext, "minimal", gjson.GetBytes(openAIBody, "reasoning_effort").String())
+			bindOpenAIReasoningEffortPolicyForMessagesRequest(ginContext, apiKey, body)
+			got, _, err = service.ApplyOpenAIReasoningEffortPolicyFromContext(ginContext.Request.Context(), body)
+			require.NoError(testContext, err)
+			require.Equal(testContext, "low", gjson.GetBytes(got, "output_config.effort").String())
+			require.Equal(testContext, "minimal", apiKey.Group.ReasoningEffortMappings[0].To)
+			apiKey.Group.MaxReasoningEffort = "minimal"
+			maxEffort, _, _, ok := anthropicReasoningEffortPolicyForRequest(ginContext, apiKey)
+			require.True(testContext, ok)
+			require.Equal(testContext, "low", maxEffort)
+			ceilingBody := []byte(`{"model":"deepseek-flash","output_config":{"effort":"max"}}`)
+			bindOpenAIReasoningEffortPolicyForMessagesRequest(ginContext, apiKey, ceilingBody)
+			got, _, err = service.ApplyOpenAIReasoningEffortPolicyFromContext(ginContext.Request.Context(), ceilingBody)
+			require.NoError(testContext, err)
+			require.Equal(testContext, "minimal", gjson.GetBytes(got, "output_config.effort").String())
+			fresh, _ := gin.CreateTestContext(httptest.NewRecorder())
+			fresh.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			fresh.Request = fresh.Request.WithContext(service.WithResolvedTargetPlatform(fresh.Request.Context(), platform))
+			omitted := []byte(`{"model":"deepseek-flash","thinking":{"type":"enabled"}}`)
+			bindOpenAIReasoningEffortPolicyForMessagesRequest(fresh, apiKey, omitted)
+			got, changed, err := service.ApplyOpenAIReasoningEffortPolicyFromContext(fresh.Request.Context(), omitted)
+			require.NoError(testContext, err)
+			require.False(testContext, changed)
+			require.Equal(testContext, omitted, got)
+			apiKey.Group.MaxReasoningEffort = ""
+			apiKey.Group.ReasoningEffortMappings = nil
+			for _, apply := range []func(*gin.Context, *service.APIKey, []byte) ([]byte, bool, error){applyOpenAIReasoningEffortPolicyForRequest, applyAnthropicReasoningEffortPolicyForRequest} {
+				got, changed, err := apply(fresh, apiKey, body)
+				require.NoError(testContext, err)
+				require.False(testContext, changed)
+				require.Equal(testContext, body, got)
+			}
+		})
+	}
 }
 
 func TestClientRequestedModelUsesCompositePublicModel(t *testing.T) {
@@ -338,4 +417,152 @@ func TestClientRequestedModelUsesCompositePublicModel(t *testing.T) {
 	require.Equal(t, "public-alias", fields.OriginalModel)
 	require.Equal(t, "public-alias", fields.ChannelMappedModel)
 	require.Equal(t, "public-alias\u2192gpt-5", fields.ModelMappingChain)
+}
+
+type compositePassthroughUpstreamStub struct {
+	service.HTTPUpstream
+	resp *http.Response
+}
+
+func (u *compositePassthroughUpstreamStub) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	return u.resp, nil
+}
+
+func (u *compositePassthroughUpstreamStub) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, accountConcurrency)
+}
+
+func TestOpenAIResponsesHTTPPassthrough_CompositeRouteRecordsUpstreamModelAndMappingChain(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cases := []struct {
+		name           string
+		publicModel    string
+		upstreamModel  string
+		stream         bool
+		routeRewritten bool
+		wantChain      string
+	}{
+		{
+			name:           "composite_route_stream",
+			publicModel:    "gpt-6.2-astra",
+			upstreamModel:  "gpt-6.3-astra",
+			stream:         true,
+			routeRewritten: true,
+			wantChain:      "gpt-6.2-astra\u2192gpt-6.3-astra",
+		},
+		{
+			name:           "composite_route_non_stream",
+			publicModel:    "gpt-6.2-astra",
+			upstreamModel:  "gpt-6.3-astra",
+			stream:         false,
+			routeRewritten: true,
+			wantChain:      "gpt-6.2-astra\u2192gpt-6.3-astra",
+		},
+		{
+			name:           "direct_passthrough_stream",
+			publicModel:    "gpt-6.2-sol",
+			upstreamModel:  "gpt-6.2-sol",
+			stream:         true,
+			routeRewritten: false,
+			wantChain:      "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sse := strings.Join([]string{
+				`event: response.completed`,
+				fmt.Sprintf(`data: {"type":"response.completed","response":{"id":"resp_%s","model":"%s","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":4}}}`, tc.name, tc.upstreamModel),
+				``,
+				``,
+			}, "\n")
+			upstream := &compositePassthroughUpstreamStub{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_" + tc.name}},
+				Body:       io.NopCloser(strings.NewReader(sse)),
+			}}
+			account := service.Account{
+				ID:          77,
+				Name:        "openai-oauth-pass",
+				Platform:    service.PlatformOpenAI,
+				Type:        service.AccountTypeOAuth,
+				Status:      service.StatusActive,
+				Schedulable: true,
+				Concurrency: 1,
+				Credentials: map[string]any{
+					"access_token":       "oauth-token",
+					"chatgpt_account_id": "chatgpt-acc",
+				},
+				Extra: map[string]any{"openai_passthrough": true},
+			}
+			usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 1)}
+			cfg := &config.Config{RunMode: config.RunModeSimple}
+			billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(billing.Stop)
+			gateway := service.NewOpenAIGatewayService(
+				&openAIWSUsageHandlerAccountRepoStub{account: account}, usageRepo, nil, nil, nil, nil, nil, cfg,
+				nil, nil, service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{},
+				nil, nil, nil, nil, nil, nil, nil,
+			)
+			h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
+				service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+
+			groupID := int64(28)
+			body := fmt.Sprintf(`{"model":"%s","stream":%t,"instructions":"test","input":[{"type":"text","text":"hi"}]}`, tc.upstreamModel, tc.stream)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader([]byte(body)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", "codex_cli_rs/0.177.3")
+			if tc.routeRewritten {
+				req = req.WithContext(service.WithCompositeRouteDecision(req.Context(), service.CompositeRouteDecision{
+					Matched:        true,
+					Source:         service.CompositeRouteSourceExplicit,
+					PublicModel:    tc.publicModel,
+					TargetPlatform: service.PlatformOpenAI,
+					UpstreamModel:  tc.upstreamModel,
+				}))
+			}
+			c.Request = req
+			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+				ID:      101,
+				GroupID: &groupID,
+				Group: &service.Group{
+					ID:       groupID,
+					Platform: service.PlatformComposite,
+				},
+				User: &service.User{ID: 202},
+			})
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 202})
+
+			h.Responses(c)
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Len(t, usageRepo.created, 1)
+			usageLog := <-usageRepo.created
+			require.Equal(t, tc.publicModel, usageLog.RequestedModel)
+			require.Equal(t, tc.upstreamModel, usageLog.Model)
+			require.NotNil(t, usageLog.UpstreamModel)
+			require.Equal(t, tc.upstreamModel, *usageLog.UpstreamModel)
+			require.NotNil(t, usageLog.UpstreamResponseModel)
+			require.Equal(t, tc.upstreamModel, *usageLog.UpstreamResponseModel)
+			require.NotNil(t, usageLog.UpstreamModelMismatch)
+			require.False(t, *usageLog.UpstreamModelMismatch)
+
+			adminLog := dto.UsageLogFromServiceAdmin(usageLog)
+			require.Equal(t, tc.publicModel, adminLog.Model)
+			require.NotNil(t, adminLog.UpstreamModel)
+			require.Equal(t, tc.upstreamModel, *adminLog.UpstreamModel)
+			if tc.wantChain == "" {
+				require.Nil(t, usageLog.ModelMappingChain)
+				require.Nil(t, adminLog.ModelMappingChain)
+			} else {
+				require.NotNil(t, usageLog.ModelMappingChain)
+				require.Equal(t, tc.wantChain, *usageLog.ModelMappingChain)
+				require.NotNil(t, adminLog.ModelMappingChain)
+				require.Equal(t, tc.wantChain, *adminLog.ModelMappingChain)
+			}
+		})
+	}
 }
