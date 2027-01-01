@@ -277,3 +277,49 @@ func TestAccountTestSSEKeepaliveFlushesDuringSilentWait(t *testing.T) {
 	require.Contains(t, body, ": keepalive\n\n")
 	require.Contains(t, body, `"type":"test_complete"`)
 }
+
+func TestAccountTestReadOnlyAllowsInactiveAndUnschedulableAccounts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, tc := range []struct {
+		name        string
+		status      string
+		schedulable bool
+	}{
+		{name: "inactive account", status: "inactive", schedulable: false},
+		{name: "paused unschedulable account", status: StatusActive, schedulable: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &Account{
+				ID:          77,
+				Name:        tc.name,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Status:      tc.status,
+				Schedulable: tc.schedulable,
+				Credentials: map[string]any{"api_key": "sk-openai-test", "base_url": "https://api.openai.com"},
+				Extra:       map[string]any{"openai_responses_supported": true},
+			}
+			repo := &batchReadOnlyAccountRepoStub{account: account}
+			upstream := &batchReadOnlyUpstreamStub{
+				statusCode: http.StatusOK,
+				respBody:   "data: {\"type\":\"response.output_text.delta\",\"delta\":\"<html>ok</html>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+			}
+			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: batchReadOnlyTestConfig()}
+
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/77/test", bytes.NewReader(nil))
+
+			err := svc.TestAccountConnection(c, 77, "gpt-5.4", "pelican html", "", AccountTestOptions{
+				ReadOnly: true,
+			})
+			require.NoError(t, err)
+			require.Contains(t, w.Body.String(), `"type":"test_complete"`)
+			require.Equal(t, tc.status, account.Status)
+			require.Equal(t, tc.schedulable, account.Schedulable)
+			require.Equal(t, 0, repo.setErrorCalls)
+			require.Equal(t, 0, repo.updateExtraCnt)
+		})
+	}
+}

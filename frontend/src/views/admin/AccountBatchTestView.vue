@@ -280,7 +280,7 @@
                     />
                   </th>
                   <th class="px-4 py-3.5">{{ t('admin.accounts.account') }}</th>
-                  <th class="w-32 px-4 py-3.5">{{ t('common.status') }}</th>
+                  <th class="w-40 px-4 py-3.5">{{ t('common.status') }}</th>
                   <th class="w-[340px] px-5 py-3.5">{{ t('admin.accounts.testModel') }}</th>
                 </tr>
               </thead>
@@ -309,10 +309,7 @@
                     </div>
                   </td>
                   <td class="px-4 py-3.5">
-                    <span class="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-300">
-                      <span :class="['h-2 w-2 rounded-full', accountStatusDotClass(acc.status)]"></span>
-                      <span>{{ acc.status }}</span>
-                    </span>
+                    <AccountStatusIndicator :account="acc" />
                   </td>
                   <td class="px-5 py-3.5">
                     <div class="flex items-center gap-2">
@@ -893,6 +890,7 @@ let saveChain: Promise<void> = Promise.resolve()
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
 import Select from '@/components/common/Select.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -967,7 +965,7 @@ const groups = ref<AdminGroup[]>([])
 const accountParams = reactive({
   platform: '',
   type: '',
-  status: 'active',
+  status: '',
   privacy_mode: '',
   group: '',
   search: ''
@@ -1699,20 +1697,6 @@ function formatRunTime(iso: string): string {
   if (Number.isNaN(date.getTime())) return iso
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-function accountStatusDotClass(status: string): string {
-  switch (status) {
-    case 'active':
-      return 'bg-emerald-500'
-    case 'error':
-      return 'bg-red-500'
-    case 'rate_limited':
-    case 'temp_unschedulable':
-      return 'bg-amber-500'
-    default:
-      return 'bg-gray-400'
-  }
 }
 
 function resultStatusBadgeClass(status: AccountBatchTestItemStatus): string {
